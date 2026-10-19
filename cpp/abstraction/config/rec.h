@@ -3,6 +3,8 @@
 #include <abstraction/rights/api/rec.h>
 #pragma once
 
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -11,6 +13,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace abstraction { namespace ipc { namespace detail { struct GeneratedFrameCall; } } }
 
 namespace abstraction::config {
 
@@ -391,13 +395,19 @@ inline constexpr bool operator!=(std::string_view name, ObservationOutcomeV2 val
 
 inline const std::vector<std::string> kObservationOutcomeV2Names = {"changed", "unchanged", "gap", "unavailable", "unsupported", "invalid", "not_permitted", "corrupt", "forbidden", "failed"};
 
-inline const std::vector<std::string> kServiceErrorCodeNames = {"handler_error", "invalid_result", "unknown_version", "unknown_service", "unknown_method", "wrong_mode", "storage_unavailable", "caller_unavailable", "identity_required", "wrong_user", "invalid_revision"};
+inline const std::vector<std::string> kMechanismNames = {"native", "polled", "none"};
+inline constexpr std::string_view kMechanismNative = "native";
+inline constexpr std::string_view kMechanismPolled = "polled";
+inline constexpr std::string_view kMechanismNone = "none";
+
+inline const std::vector<std::string> kServiceErrorCodeNames = {"handler_error", "invalid_result", "unknown_version", "unknown_service", "unknown_method", "wrong_mode", "internal", "storage_unavailable", "caller_unavailable", "identity_required", "wrong_user", "invalid_revision"};
 inline constexpr std::string_view kServiceErrorCodeHandlerError = "handler_error";
 inline constexpr std::string_view kServiceErrorCodeInvalidResult = "invalid_result";
 inline constexpr std::string_view kServiceErrorCodeUnknownVersion = "unknown_version";
 inline constexpr std::string_view kServiceErrorCodeUnknownService = "unknown_service";
 inline constexpr std::string_view kServiceErrorCodeUnknownMethod = "unknown_method";
 inline constexpr std::string_view kServiceErrorCodeWrongMode = "wrong_mode";
+inline constexpr std::string_view kServiceErrorCodeInternal = "internal";
 inline constexpr std::string_view kServiceErrorCodeStorageUnavailable = "storage_unavailable";
 inline constexpr std::string_view kServiceErrorCodeCallerUnavailable = "caller_unavailable";
 inline constexpr std::string_view kServiceErrorCodeIdentityRequired = "identity_required";
@@ -818,7 +828,10 @@ struct UserReplaceResultV2 {
 // One latest effective snapshot. Values, lock state and restart-pending state
 // invalidate the revision. No process overrides cross the wire or bind this
 // cursor. Restart gives gap. Unchanged carries the original cursor and no
-// snapshot.
+// snapshot. On changed, changed lists the keys whose entry or refusal differs
+// from the snapshot the supplied cursor names. It is absent when no cursor was
+// supplied or the service no longer holds its snapshot, and the reader then
+// treats every key as changed.
 struct ConfigObservationV2 {
     ObservationOutcomeV2 outcome{};
     std::string cursor;
@@ -829,14 +842,18 @@ struct ConfigObservationV2 {
     std::optional<::abstraction::rights::api::RefusalDetail> refusal;
     std::optional<std::int64_t> age_ms;
     std::string cause;
+    std::vector<std::string> changed;
 };
 
 // read carries the complete bounded catalogue; every refusal carries an empty
-// list. CFG-S3 declares the bounded-catalogue paging divergence.
+// list. CFG-S3 declares the bounded-catalogue paging divergence. mechanism
+// names how observer@2 learns of change. It is none when the provider has no
+// change source, and absent while its source is not running.
 struct DescribeResult {
     ReadOutcome outcome{};
     std::vector<KeyDescriptor> descriptors;
     std::optional<::abstraction::rights::api::RefusalDetail> refusal;
+    std::optional<std::string> mechanism;
 };
 
 // The one refusal record every OA service carries beside a refusing outcome
@@ -1093,11 +1110,18 @@ struct OAConfigObserverV2ObserveArguments {
     std::int64_t wait_ms = 0;
 };
 
+struct OAConfigObserverV2ObserveKeysArguments {
+    std::vector<std::string> names;
+    std::string cursor;
+    std::int64_t wait_ms = 0;
+};
+
 struct OAServiceFrame {
     std::int32_t version = 0;
     std::string service;
     std::string method;
     Raw arguments;
+    std::optional<std::int64_t> timeout_ms;
 };
 
 struct OAServiceReply {
@@ -1148,6 +1172,10 @@ struct OAConfigEditorV2ReplaceUserResult {
 struct OAConfigObserverV2ObserveResult {
     ConfigObservationV2 value;
 };
+
+struct OAConfigObserverV2ObserveKeysResult {
+    ConfigObservationV2 value;
+};
 inline void enc_run_overrides(std::string&, const RunOverrides&, int);
 inline void enc_origin(std::string&, const Origin&, int);
 inline void enc_origins(std::string&, const Origins&, int);
@@ -1186,6 +1214,7 @@ inline void enc_oa_config_reader_v2_describe_arguments(std::string&, const OACon
 inline void enc_oa_config_editor_v2_read_user_arguments(std::string&, const OAConfigEditorV2ReadUserArguments&, int);
 inline void enc_oa_config_editor_v2_replace_user_arguments(std::string&, const OAConfigEditorV2ReplaceUserArguments&, int);
 inline void enc_oa_config_observer_v2_observe_arguments(std::string&, const OAConfigObserverV2ObserveArguments&, int);
+inline void enc_oa_config_observer_v2_observe_keys_arguments(std::string&, const OAConfigObserverV2ObserveKeysArguments&, int);
 inline void enc_oa_service_frame(std::string&, const OAServiceFrame&, int);
 inline void enc_oa_service_reply(std::string&, const OAServiceReply&, int);
 inline void enc_oa_service_error(std::string&, const OAServiceError&, int);
@@ -1198,6 +1227,7 @@ inline void enc_oa_config_reader_v2_describe_result(std::string&, const OAConfig
 inline void enc_oa_config_editor_v2_read_user_result(std::string&, const OAConfigEditorV2ReadUserResult&, int);
 inline void enc_oa_config_editor_v2_replace_user_result(std::string&, const OAConfigEditorV2ReplaceUserResult&, int);
 inline void enc_oa_config_observer_v2_observe_result(std::string&, const OAConfigObserverV2ObserveResult&, int);
+inline void enc_oa_config_observer_v2_observe_keys_result(std::string&, const OAConfigObserverV2ObserveKeysResult&, int);
 
 inline void enc_run_overrides(std::string& out, const RunOverrides& v, int depth) {
     out += '{';
@@ -2144,6 +2174,13 @@ inline void enc_config_observation_v2(std::string& out, const ConfigObservationV
     }
     if (const auto n = static_cast<std::uint64_t>(v.cause.size()); n > 512ULL) throw Refusal("bad_value",0);
     for (std::size_t i = 0; i < v.cause.size(); ++i) { const auto c = static_cast<unsigned char>(v.cause[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.cause.size() && static_cast<unsigned char>(v.cause[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (const auto n = static_cast<std::uint64_t>(v.changed.size()); n > 64ULL) throw Refusal("bad_value",0);
+    for (const auto& oaElement : v.changed) {
+    if (const auto n = static_cast<std::uint64_t>(oaElement.size()); n < 1ULL || n > 64ULL) throw Refusal("bad_value",0);
+    }
+    for (const auto& oaElement : v.changed) {
+    for (const char ch : oaElement) { const auto c = static_cast<unsigned char>(ch); if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-')) throw Refusal("bad_value",0); }
+    }
     if (wire_name(v.outcome).empty()) throw Refusal("bad_enum", 0);
     out += '{';
     out += '\n';
@@ -2222,6 +2259,15 @@ inline void enc_config_observation_v2(std::string& out, const ConfigObservationV
         esc(out, v.cause);
     }
     encoded_counter.check(out, 262144);
+    if (!v.changed.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "changed");
+        out += ": ";
+        strs(out, v.changed, depth + 1);
+    }
+    encoded_counter.check(out, 262144);
     out += '\n';
     pad(out, depth);
     out += '}';
@@ -2253,6 +2299,15 @@ inline void enc_describe_result(std::string& out, const DescribeResult& v, int d
         esc(out, "refusal");
         out += ": ";
         enc_oa_imported0(out, *v.refusal, depth + 1);
+    }
+    encoded_counter.check(out, 262144);
+    if (v.mechanism.has_value()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "mechanism");
+        out += ": ";
+        esc(out, *v.mechanism);
     }
     encoded_counter.check(out, 262144);
     out += '\n';
@@ -2652,6 +2707,40 @@ inline void enc_oa_config_observer_v2_observe_arguments(std::string& out, const 
     out += '}';
 }
 
+inline void enc_oa_config_observer_v2_observe_keys_arguments(std::string& out, const OAConfigObserverV2ObserveKeysArguments& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.names.size()); n < 1ULL || n > 64ULL) throw Refusal("bad_value",0);
+    for (const auto& oaElement : v.names) {
+    if (const auto n = static_cast<std::uint64_t>(oaElement.size()); n < 1ULL || n > 64ULL) throw Refusal("bad_value",0);
+    }
+    for (const auto& oaElement : v.names) {
+    for (const char ch : oaElement) { const auto c = static_cast<unsigned char>(ch); if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-')) throw Refusal("bad_value",0); }
+    }
+    if (const auto n = static_cast<std::uint64_t>(v.cursor.size()); n > 512ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.cursor.size(); ++i) { const auto c = static_cast<unsigned char>(v.cursor[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.cursor.size() && static_cast<unsigned char>(v.cursor[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (v.wait_ms < 0LL || v.wait_ms > 30000LL) throw Refusal("bad_value",0);
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "names");
+    out += ": ";
+    strs(out, v.names, depth + 1);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "cursor");
+    out += ": ";
+    esc(out, v.cursor);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "wait_ms");
+    out += ": ";
+    num(out, v.wait_ms);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
 inline void enc_oa_service_frame(std::string& out, const OAServiceFrame& v, int depth) {
     out += '{';
     out += '\n';
@@ -2677,6 +2766,14 @@ inline void enc_oa_service_frame(std::string& out, const OAServiceFrame& v, int 
     esc(out, "arguments");
     out += ": ";
     out += v.arguments;
+    if (v.timeout_ms.has_value()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "timeout_ms");
+        out += ": ";
+        num(out, *v.timeout_ms);
+    }
     out += '\n';
     pad(out, depth);
     out += '}';
@@ -2833,6 +2930,18 @@ inline void enc_oa_config_editor_v2_replace_user_result(std::string& out, const 
 }
 
 inline void enc_oa_config_observer_v2_observe_result(std::string& out, const OAConfigObserverV2ObserveResult& v, int depth) {
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "value");
+    out += ": ";
+    enc_config_observation_v2(out, v.value, depth + 1);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_oa_config_observer_v2_observe_keys_result(std::string& out, const OAConfigObserverV2ObserveKeysResult& v, int depth) {
     out += '{';
     out += '\n';
     pad(out, depth + 1);
@@ -3327,6 +3436,7 @@ inline OAConfigReaderV2DescribeArguments decode_oa_config_reader_v2_describe_arg
 inline OAConfigEditorV2ReadUserArguments decode_oa_config_editor_v2_read_user_arguments(Reader& r);
 inline OAConfigEditorV2ReplaceUserArguments decode_oa_config_editor_v2_replace_user_arguments(Reader& r);
 inline OAConfigObserverV2ObserveArguments decode_oa_config_observer_v2_observe_arguments(Reader& r);
+inline OAConfigObserverV2ObserveKeysArguments decode_oa_config_observer_v2_observe_keys_arguments(Reader& r);
 inline OAServiceFrame decode_oa_service_frame(Reader& r);
 inline OAServiceReply decode_oa_service_reply(Reader& r);
 inline OAServiceError decode_oa_service_error(Reader& r);
@@ -3339,6 +3449,7 @@ inline OAConfigReaderV2DescribeResult decode_oa_config_reader_v2_describe_result
 inline OAConfigEditorV2ReadUserResult decode_oa_config_editor_v2_read_user_result(Reader& r);
 inline OAConfigEditorV2ReplaceUserResult decode_oa_config_editor_v2_replace_user_result(Reader& r);
 inline OAConfigObserverV2ObserveResult decode_oa_config_observer_v2_observe_result(Reader& r);
+inline OAConfigObserverV2ObserveKeysResult decode_oa_config_observer_v2_observe_keys_result(Reader& r);
 
 inline RunOverrides decode_run_overrides(Reader& r) {
     if (r.at() != '{') r.refuse("wrong_type");
@@ -4622,6 +4733,10 @@ inline ConfigObservationV2 decode_config_observation_v2(Reader& r) {
                 if (seen & 256u) r.refuse("duplicate_field");
                 seen |= 256u;
                 v.cause = r.str();
+            } else if (key == "changed") {
+                if (seen & 512u) r.refuse("duplicate_field");
+                seen |= 512u;
+                v.changed = r.str_list();
             } else {
                 r.skip_value();
             }
@@ -4642,6 +4757,13 @@ inline ConfigObservationV2 decode_config_observation_v2(Reader& r) {
     }
     if (const auto n = static_cast<std::uint64_t>(v.cause.size()); n > 512ULL) r.refuse("bad_value");
     for (std::size_t i = 0; i < v.cause.size(); ++i) { const auto c = static_cast<unsigned char>(v.cause[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.cause.size() && static_cast<unsigned char>(v.cause[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (const auto n = static_cast<std::uint64_t>(v.changed.size()); n > 64ULL) r.refuse("bad_value");
+    for (const auto& oaElement : v.changed) {
+    if (const auto n = static_cast<std::uint64_t>(oaElement.size()); n < 1ULL || n > 64ULL) r.refuse("bad_value");
+    }
+    for (const auto& oaElement : v.changed) {
+    for (const char ch : oaElement) { const auto c = static_cast<unsigned char>(ch); if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-')) r.refuse("bad_value"); }
+    }
     if (wire_outcome) {
         const auto parsed = parse_observation_outcome_v2(*wire_outcome);
         if (!parsed) r.refuse("bad_enum");
@@ -4680,6 +4802,10 @@ inline DescribeResult decode_describe_result(Reader& r) {
                 if (seen & 4u) r.refuse("duplicate_field");
                 seen |= 4u;
                 v.refusal = decode_oa_imported0(r);
+            } else if (key == "mechanism") {
+                if (seen & 8u) r.refuse("duplicate_field");
+                seen |= 8u;
+                v.mechanism = r.str();
             } else {
                 r.skip_value();
             }
@@ -5367,6 +5493,59 @@ inline OAConfigObserverV2ObserveArguments decode_oa_config_observer_v2_observe_a
     return v;
 }
 
+inline OAConfigObserverV2ObserveKeysArguments decode_oa_config_observer_v2_observe_keys_arguments(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OAConfigObserverV2ObserveKeysArguments v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "names") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.names = r.str_list();
+            } else if (key == "cursor") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.cursor = r.str();
+            } else if (key == "wait_ms") {
+                if (seen & 4u) r.refuse("duplicate_field");
+                seen |= 4u;
+                v.wait_ms = r.integer(INT64_MIN, INT64_MAX);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 7u) != 7u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.names.size()); n < 1ULL || n > 64ULL) r.refuse("bad_value");
+    for (const auto& oaElement : v.names) {
+    if (const auto n = static_cast<std::uint64_t>(oaElement.size()); n < 1ULL || n > 64ULL) r.refuse("bad_value");
+    }
+    for (const auto& oaElement : v.names) {
+    for (const char ch : oaElement) { const auto c = static_cast<unsigned char>(ch); if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-')) r.refuse("bad_value"); }
+    }
+    if (const auto n = static_cast<std::uint64_t>(v.cursor.size()); n > 512ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.cursor.size(); ++i) { const auto c = static_cast<unsigned char>(v.cursor[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.cursor.size() && static_cast<unsigned char>(v.cursor[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (v.wait_ms < 0LL || v.wait_ms > 30000LL) r.refuse("bad_value");
+    return v;
+}
+
 inline OAServiceFrame decode_oa_service_frame(Reader& r) {
     if (r.at() != '{') r.refuse("wrong_type");
     r.enter();
@@ -5399,6 +5578,10 @@ inline OAServiceFrame decode_oa_service_frame(Reader& r) {
                 if (seen & 8u) r.refuse("duplicate_field");
                 seen |= 8u;
                 v.arguments = r.raw_value();
+            } else if (key == "timeout_ms") {
+                if (seen & 16u) r.refuse("duplicate_field");
+                seen |= 16u;
+                v.timeout_ms = r.integer(INT64_MIN, INT64_MAX);
             } else {
                 r.refuse("unknown_field");
             }
@@ -5789,6 +5972,41 @@ inline OAConfigObserverV2ObserveResult decode_oa_config_observer_v2_observe_resu
     r.enter();
     ++r.pos;
     OAConfigObserverV2ObserveResult v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "value") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.value = decode_config_observation_v2(r);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    return v;
+}
+
+inline OAConfigObserverV2ObserveKeysResult decode_oa_config_observer_v2_observe_keys_result(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OAConfigObserverV2ObserveKeysResult v;
     std::uint32_t seen = 0;
     r.skip_ws();
     if (r.at() != '}') {
@@ -6292,16 +6510,54 @@ inline std::string service_name(std::string_view frame){return detail::service_p
 struct FrameExchanger{virtual ~FrameExchanger()=default;virtual std::string exchange_frame(std::string_view frame)=0;};
 struct ServiceError:std::runtime_error{std::string code,message;ServiceError(std::string c,std::string m):std::runtime_error(m.empty()?c:m),code(c),message(m){}};
 namespace detail {
+struct ServiceRetime {
+ OAServiceFrame& request;
+ void operator()(std::uint32_t remaining_ms,std::string& rebuilt) const {
+  request.timeout_ms=remaining_ms;
+  rebuilt.clear();
+  enc_oa_service_frame(rebuilt,request,0);
+  service_payload(rebuilt);
+ }
+};
+template<class Transport,class Access=::abstraction::ipc::detail::GeneratedFrameCall>
+auto exchange_service_frame(Transport& transport,std::string_view frame,OAServiceFrame& request,int)
+ -> decltype(Access::exchange(transport,frame,ServiceRetime{request})) {
+ return Access::exchange(transport,frame,ServiceRetime{request});
+}
+template<class Transport>
+decltype(auto) exchange_service_frame(Transport& transport,std::string_view frame,OAServiceFrame&,long) {
+ return transport.exchange_frame(frame);
+}
 inline Raw service_response(std::string_view frame,std::string_view service,std::string_view method){
  Reader r{frame};r.skip_ws();auto v=decode_oa_service_reply(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");if(v.version!=1)throw DispatchError("unknown_version");if(v.service!=service||v.method!=method)throw DispatchError("mismatched_response");
  if(!v.ok){Reader e{v.payload};e.depth=1;e.skip_ws();auto error=decode_oa_service_error(e);e.skip_ws();if(e.pos!=e.buf.size())e.refuse("trailing_bytes");if(error.code.empty())throw DispatchError("invalid_error");throw ServiceError(error.code,error.message);}return v.payload;
 }
 inline std::string service_reply(const OAServiceFrame& request,const Raw& payload,const ServiceError* error=nullptr){
  OAServiceReply reply;reply.version=1;reply.service=request.service;reply.method=request.method;reply.ok=error==nullptr;reply.payload=payload;
- if(error){OAServiceError e;e.code=error->code.empty()?"handler_error":error->code;e.message=error->message;reply.payload.clear();enc_oa_service_error(reply.payload,e,1);}
+ if(error){OAServiceError e;e.code=error->code.empty()?"internal":error->code;e.message=error->code.empty()?"handler failed":error->message;reply.payload.clear();enc_oa_service_error(reply.payload,e,1);}
  std::string frame;enc_oa_service_reply(frame,reply,0);Reader r{frame};r.skip_ws();decode_oa_service_reply(r);return frame;
 }
 }  // namespace detail
+// The context a handler call runs under (abstraction-ipc IPC-A1, IPC-D5):
+// the caller's remaining time the frame carried as timeout_ms, and a flag the
+// receiver sets when the caller's connection closes. A handler reads it
+// through call_context() and stops its work once done().
+struct CallContext{
+ std::optional<std::chrono::steady_clock::time_point> deadline;
+ const std::atomic<bool>* closed=nullptr;
+ // Time left before the deadline, never below zero; none without one.
+ std::optional<std::chrono::milliseconds> remaining()const{if(!deadline)return std::nullopt;auto left=std::chrono::duration_cast<std::chrono::milliseconds>(*deadline-std::chrono::steady_clock::now());return left.count()<0?std::chrono::milliseconds(0):left;}
+ // Whether the caller's deadline passed or its connection closed.
+ bool done()const{if(closed&&closed->load())return true;return deadline&&std::chrono::steady_clock::now()>=*deadline;}
+};
+namespace detail {
+inline thread_local const CallContext* current_call=nullptr;
+struct CallScope{const CallContext* prior;explicit CallScope(const CallContext* c):prior(current_call){current_call=c;}~CallScope(){current_call=prior;}CallScope(const CallScope&)=delete;CallScope& operator=(const CallScope&)=delete;};
+inline CallContext call_context_of(const OAServiceFrame& v,const std::atomic<bool>* closed){CallContext c;c.closed=closed;if(v.timeout_ms&&*v.timeout_ms<=std::int64_t(86400000)*36500){auto ms=*v.timeout_ms<0?0:*v.timeout_ms;c.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(ms);}return c;}
+}  // namespace detail
+// The CallContext of the handler call running on this thread; outside one, a
+// context with no deadline that never closes.
+inline CallContext call_context(){return detail::current_call?*detail::current_call:CallContext{};}
 
 // The base-protocol service every dispatcher answers beside its own.
 inline constexpr std::string_view kEndpointContract="abstraction.facade/endpoint@1";
@@ -6360,7 +6616,7 @@ template<class Transport>struct ConfigReaderClient:ConfigReader{Transport& trans
 Snapshot read(const RunOverrides& overrides)override{detail::OAConfigReaderReadArguments args;
 args.overrides=overrides;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.config/reader@1";v.method="Read";detail::enc_oa_config_reader_read_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_config_reader_read_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_config_reader_read_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 };
@@ -6376,7 +6632,12 @@ void write_frame(std::string_view frame)override{auto v=detail::service_payload(
 if(v.method=="Read"){
 throw DispatchError("wrong_mode");}
 throw DispatchError("unknown_method");}
-std::string exchange_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.config/reader@1"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+std::string exchange_frame(std::string_view frame)override{return exchange_frame(frame,nullptr);}
+// Answers frame. closed, a flag the receiver sets when the caller's connection
+// closes, and the frame's timeout_ms make the CallContext the handler reads
+// through call_context().
+std::string exchange_frame(std::string_view frame,const std::atomic<bool>* closed){auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.config/reader@1"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+const CallContext call=detail::call_context_of(v,closed);detail::CallScope scope(&call);
 try{
 if(v.method=="Read"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_config_reader_read_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_read(args);return detail::service_reply(v,payload);}
@@ -6387,7 +6648,7 @@ Raw invoke_read(const detail::OAConfigReaderReadArguments&args){
 Snapshot result{};
 try{
 result=handler.read(args.overrides);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAConfigReaderReadResult value;
 value.value=result;
@@ -6406,14 +6667,14 @@ virtual UserReplaceResult replace_user(const std::string& expected_revision,cons
 template<class Transport>struct ConfigEditorClient:ConfigEditor{Transport& transport_;explicit ConfigEditorClient(Transport&t):transport_(t){}
 UserSnapshot read_user()override{detail::OAConfigEditorReadUserArguments args;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.config/editor@1";v.method="ReadUser";detail::enc_oa_config_editor_read_user_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_config_editor_read_user_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_config_editor_read_user_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 UserReplaceResult replace_user(const std::string& expected_revision,const UserSettings& values)override{detail::OAConfigEditorReplaceUserArguments args;
 args.expected_revision=expected_revision;
 args.values=values;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.config/editor@1";v.method="ReplaceUser";detail::enc_oa_config_editor_replace_user_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_config_editor_replace_user_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_config_editor_replace_user_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 };
@@ -6431,7 +6692,12 @@ throw DispatchError("wrong_mode");}
 if(v.method=="ReplaceUser"){
 throw DispatchError("wrong_mode");}
 throw DispatchError("unknown_method");}
-std::string exchange_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.config/editor@1"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+std::string exchange_frame(std::string_view frame)override{return exchange_frame(frame,nullptr);}
+// Answers frame. closed, a flag the receiver sets when the caller's connection
+// closes, and the frame's timeout_ms make the CallContext the handler reads
+// through call_context().
+std::string exchange_frame(std::string_view frame,const std::atomic<bool>* closed){auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.config/editor@1"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+const CallContext call=detail::call_context_of(v,closed);detail::CallScope scope(&call);
 try{
 if(v.method=="ReadUser"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_config_editor_read_user_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_read_user(args);return detail::service_reply(v,payload);}
@@ -6445,7 +6711,7 @@ Raw invoke_read_user(const detail::OAConfigEditorReadUserArguments&args){
 UserSnapshot result{};
 try{
 result=handler.read_user();
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAConfigEditorReadUserResult value;
 value.value=result;
@@ -6456,7 +6722,7 @@ Raw invoke_replace_user(const detail::OAConfigEditorReplaceUserArguments&args){
 UserReplaceResult result{};
 try{
 result=handler.replace_user(args.expected_revision,args.values);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAConfigEditorReplaceUserResult value;
 value.value=result;
@@ -6477,7 +6743,7 @@ args.overrides=overrides;
 args.cursor=cursor;
 args.wait_ms=wait_ms;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.config/observer@1";v.method="Observe";detail::enc_oa_config_observer_observe_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_config_observer_observe_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_config_observer_observe_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 if ((wire_name(result.value.outcome)=="snapshot")!=result.value.snapshot.has_value()) throw ServiceError("invalid_result","");
 return result.value;
 }
@@ -6502,7 +6768,12 @@ void write_frame(std::string_view frame)override{auto v=detail::service_payload(
 if(v.method=="Observe"){
 throw DispatchError("wrong_mode");}
 throw DispatchError("unknown_method");}
-std::string exchange_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.config/observer@1"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+std::string exchange_frame(std::string_view frame)override{return exchange_frame(frame,nullptr);}
+// Answers frame. closed, a flag the receiver sets when the caller's connection
+// closes, and the frame's timeout_ms make the CallContext the handler reads
+// through call_context().
+std::string exchange_frame(std::string_view frame,const std::atomic<bool>* closed){auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.config/observer@1"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+const CallContext call=detail::call_context_of(v,closed);detail::CallScope scope(&call);
 try{
 if(v.method=="Observe"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_config_observer_observe_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_observe(args);return detail::service_reply(v,payload);}
@@ -6513,7 +6784,7 @@ Raw invoke_observe(const detail::OAConfigObserverObserveArguments&args){
 ConfigObservation result{};
 try{
 result=handler.observe(args.overrides,args.cursor,args.wait_ms);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 if ((wire_name(result.outcome)=="snapshot")!=result.snapshot.has_value()) throw ServiceError("invalid_result","");
 detail::OAConfigObserverObserveResult value;
@@ -6534,13 +6805,13 @@ template<class Transport>struct ConfigReaderV2Client:ConfigReaderV2{Transport& t
 ReadResult read(const std::vector<std::string>& names)override{detail::OAConfigReaderV2ReadArguments args;
 args.names=names;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.config/reader@2";v.method="Read";detail::enc_oa_config_reader_v2_read_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_config_reader_v2_read_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_config_reader_v2_read_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 if ((wire_name(result.value.outcome)=="corrupt")!=result.value.corrupt_source.has_value()) throw ServiceError("invalid_result","");
 return result.value;
 }
 DescribeResult describe()override{detail::OAConfigReaderV2DescribeArguments args;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.config/reader@2";v.method="Describe";detail::enc_oa_config_reader_v2_describe_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_config_reader_v2_describe_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_config_reader_v2_describe_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 };
@@ -6550,7 +6821,7 @@ struct ConfigReaderV2Dispatcher:FrameWriter,FrameExchanger{ConfigReaderV2&handle
 template<class H,class=decltype(static_cast<ConfigReaderV2&>(*static_cast<H*>(nullptr)))>explicit ConfigReaderV2Dispatcher(H&h):handler(h),ready_self_(&h),ready_hook_(detail::ready_hook<H>(0)),metadata_hook_(detail::metadata_hook<H>(0)){}
 // This dispatcher's service as abstraction.facade/endpoint@1 Describe lists it.
 DescribedService describe_service()const{DescribedService s{"abstraction.config/reader@2",true,std::string()};if(ready_hook_){s.ready=ready_hook_(ready_self_,s.why);if(s.ready)s.why.clear();}return s;}
-std::string describe_service_definition_hash()const{return "sha256:f06f2459556a2c4ece965f50985b87b52acf8da2bb859c39b1f993bbf13eb823";}
+std::string describe_service_definition_hash()const{return "sha256:9c11405ece4630d89e922a3b666fefbbc5984979e33126014472f531d22bee5c";}
 std::pair<std::vector<std::string>,std::map<std::string,std::string>> describe_service_metadata()const{if(metadata_hook_)return metadata_hook_(ready_self_);return {};}
 void write_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service!="abstraction.config/reader@2")throw DispatchError("unknown_service");
 if(v.method=="Read"){
@@ -6558,7 +6829,12 @@ throw DispatchError("wrong_mode");}
 if(v.method=="Describe"){
 throw DispatchError("wrong_mode");}
 throw DispatchError("unknown_method");}
-std::string exchange_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.config/reader@2"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+std::string exchange_frame(std::string_view frame)override{return exchange_frame(frame,nullptr);}
+// Answers frame. closed, a flag the receiver sets when the caller's connection
+// closes, and the frame's timeout_ms make the CallContext the handler reads
+// through call_context().
+std::string exchange_frame(std::string_view frame,const std::atomic<bool>* closed){auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.config/reader@2"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+const CallContext call=detail::call_context_of(v,closed);detail::CallScope scope(&call);
 try{
 if(v.method=="Read"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_config_reader_v2_read_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_read(args);return detail::service_reply(v,payload);}
@@ -6571,7 +6847,7 @@ Raw invoke_read(const detail::OAConfigReaderV2ReadArguments&args){
 ReadResult result{};
 try{
 result=handler.read(args.names);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 if ((wire_name(result.outcome)=="corrupt")!=result.corrupt_source.has_value()) throw ServiceError("invalid_result","");
 detail::OAConfigReaderV2ReadResult value;
@@ -6584,7 +6860,7 @@ Raw invoke_describe(const detail::OAConfigReaderV2DescribeArguments&args){
 DescribeResult result{};
 try{
 result=handler.describe();
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAConfigReaderV2DescribeResult value;
 value.value=result;
@@ -6603,7 +6879,7 @@ virtual UserReplaceResultV2 replace_user(const std::string& expected_revision,co
 template<class Transport>struct ConfigEditorV2Client:ConfigEditorV2{Transport& transport_;explicit ConfigEditorV2Client(Transport&t):transport_(t){}
 UserReadResultV2 read_user()override{detail::OAConfigEditorV2ReadUserArguments args;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.config/editor@2";v.method="ReadUser";detail::enc_oa_config_editor_v2_read_user_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_config_editor_v2_read_user_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_config_editor_v2_read_user_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 if ((wire_name(result.value.outcome)=="read")!=result.value.snapshot.has_value()) throw ServiceError("invalid_result","");
 return result.value;
 }
@@ -6611,7 +6887,7 @@ UserReplaceResultV2 replace_user(const std::string& expected_revision,const std:
 args.expected_revision=expected_revision;
 args.changes=changes;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.config/editor@2";v.method="ReplaceUser";detail::enc_oa_config_editor_v2_replace_user_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_config_editor_v2_replace_user_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_config_editor_v2_replace_user_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 };
@@ -6629,7 +6905,12 @@ throw DispatchError("wrong_mode");}
 if(v.method=="ReplaceUser"){
 throw DispatchError("wrong_mode");}
 throw DispatchError("unknown_method");}
-std::string exchange_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.config/editor@2"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+std::string exchange_frame(std::string_view frame)override{return exchange_frame(frame,nullptr);}
+// Answers frame. closed, a flag the receiver sets when the caller's connection
+// closes, and the frame's timeout_ms make the CallContext the handler reads
+// through call_context().
+std::string exchange_frame(std::string_view frame,const std::atomic<bool>* closed){auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.config/editor@2"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+const CallContext call=detail::call_context_of(v,closed);detail::CallScope scope(&call);
 try{
 if(v.method=="ReadUser"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_config_editor_v2_read_user_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_read_user(args);return detail::service_reply(v,payload);}
@@ -6643,7 +6924,7 @@ Raw invoke_read_user(const detail::OAConfigEditorV2ReadUserArguments&args){
 UserReadResultV2 result{};
 try{
 result=handler.read_user();
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 if ((wire_name(result.outcome)=="read")!=result.snapshot.has_value()) throw ServiceError("invalid_result","");
 detail::OAConfigEditorV2ReadUserResult value;
@@ -6655,7 +6936,7 @@ Raw invoke_replace_user(const detail::OAConfigEditorV2ReplaceUserArguments&args)
 UserReplaceResultV2 result{};
 try{
 result=handler.replace_user(args.expected_revision,args.changes);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAConfigEditorV2ReplaceUserResult value;
 value.value=result;
@@ -6669,13 +6950,22 @@ std::pair<std::vector<std::string>,std::map<std::string,std::string>>(*metadata_
 };
 struct ConfigObserverV2{virtual ~ConfigObserverV2()=default;
 virtual ConfigObservationV2 observe(const std::string& cursor,const std::int64_t& wait_ms)=0;
+virtual ConfigObservationV2 observe_keys(const std::vector<std::string>& names,const std::string& cursor,const std::int64_t& wait_ms)=0;
 };
 template<class Transport>struct ConfigObserverV2Client:ConfigObserverV2{Transport& transport_;explicit ConfigObserverV2Client(Transport&t):transport_(t){}
 ConfigObservationV2 observe(const std::string& cursor,const std::int64_t& wait_ms)override{detail::OAConfigObserverV2ObserveArguments args;
 args.cursor=cursor;
 args.wait_ms=wait_ms;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.config/observer@2";v.method="Observe";detail::enc_oa_config_observer_v2_observe_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_config_observer_v2_observe_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_config_observer_v2_observe_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+return result.value;
+}
+ConfigObservationV2 observe_keys(const std::vector<std::string>& names,const std::string& cursor,const std::int64_t& wait_ms)override{detail::OAConfigObserverV2ObserveKeysArguments args;
+args.names=names;
+args.cursor=cursor;
+args.wait_ms=wait_ms;
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.config/observer@2";v.method="ObserveKeys";detail::enc_oa_config_observer_v2_observe_keys_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_config_observer_v2_observe_keys_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 auto observe_pages(const std::string& cursor,const std::int64_t& wait_ms){if(wait_ms<0||wait_ms>30000)throw std::invalid_argument("observe wait_ms is 0..30000");detail::OAConfigObserverV2ObserveArguments _observe_args;
@@ -6685,6 +6975,14 @@ using PageType=ConfigObservationV2;struct Range {struct End{};struct Iterator {C
 Iterator& operator++(){if(!*closed){auto page=client->observe(args->cursor,args->wait_ms);args->cursor=page.cursor;*value=page;}return *this;}
 const PageType& operator*()const{return *value;}bool operator!=(End)const{return !*closed;}void close(){*closed=true;}
 };ConfigObserverV2Client* client;detail::OAConfigObserverV2ObserveArguments args;PageType value{};bool closed=false;Iterator begin(){Iterator it{client,&args,&value,&closed};++it;return it;}End end(){return {};}};return Range{this,_observe_args};}
+auto observe_keys_pages(const std::vector<std::string>& names,const std::string& cursor,const std::int64_t& wait_ms){if(wait_ms<0||wait_ms>30000)throw std::invalid_argument("observe wait_ms is 0..30000");detail::OAConfigObserverV2ObserveKeysArguments _observe_args;
+_observe_args.names=names;
+_observe_args.cursor=cursor;
+_observe_args.wait_ms=wait_ms;
+using PageType=ConfigObservationV2;struct Range {struct End{};struct Iterator {ConfigObserverV2Client* client;detail::OAConfigObserverV2ObserveKeysArguments* args;PageType* value;bool* closed;
+Iterator& operator++(){if(!*closed){auto page=client->observe_keys(args->names,args->cursor,args->wait_ms);args->cursor=page.cursor;*value=page;}return *this;}
+const PageType& operator*()const{return *value;}bool operator!=(End)const{return !*closed;}void close(){*closed=true;}
+};ConfigObserverV2Client* client;detail::OAConfigObserverV2ObserveKeysArguments args;PageType value{};bool closed=false;Iterator begin(){Iterator it{client,&args,&value,&closed};++it;return it;}End end(){return {};}};return Range{this,_observe_args};}
 };
 struct ConfigObserverV2Service{inline static constexpr std::string_view kWireName="abstraction.config/observer@2";inline static constexpr std::string_view kCapability="abstraction.config";template<class Transport>using Client=ConfigObserverV2Client<Transport>;};
 struct ConfigObserverV2Dispatcher:FrameWriter,FrameExchanger{ConfigObserverV2&handler;explicit ConfigObserverV2Dispatcher(ConfigObserverV2&h):handler(h){}
@@ -6692,16 +6990,25 @@ struct ConfigObserverV2Dispatcher:FrameWriter,FrameExchanger{ConfigObserverV2&ha
 template<class H,class=decltype(static_cast<ConfigObserverV2&>(*static_cast<H*>(nullptr)))>explicit ConfigObserverV2Dispatcher(H&h):handler(h),ready_self_(&h),ready_hook_(detail::ready_hook<H>(0)),metadata_hook_(detail::metadata_hook<H>(0)){}
 // This dispatcher's service as abstraction.facade/endpoint@1 Describe lists it.
 DescribedService describe_service()const{DescribedService s{"abstraction.config/observer@2",true,std::string()};if(ready_hook_){s.ready=ready_hook_(ready_self_,s.why);if(s.ready)s.why.clear();}return s;}
-std::string describe_service_definition_hash()const{return "sha256:85e337e490511aaa0c5c4bd6cfe8d7933ac8d444cebdcfc91db477ae16246bf7";}
+std::string describe_service_definition_hash()const{return "sha256:6942e3f4180de851a555e4ee74dcead0763b3dca23b410d3440f1647ebd033e9";}
 std::pair<std::vector<std::string>,std::map<std::string,std::string>> describe_service_metadata()const{if(metadata_hook_)return metadata_hook_(ready_self_);return {};}
 void write_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service!="abstraction.config/observer@2")throw DispatchError("unknown_service");
 if(v.method=="Observe"){
 throw DispatchError("wrong_mode");}
+if(v.method=="ObserveKeys"){
+throw DispatchError("wrong_mode");}
 throw DispatchError("unknown_method");}
-std::string exchange_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.config/observer@2"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+std::string exchange_frame(std::string_view frame)override{return exchange_frame(frame,nullptr);}
+// Answers frame. closed, a flag the receiver sets when the caller's connection
+// closes, and the frame's timeout_ms make the CallContext the handler reads
+// through call_context().
+std::string exchange_frame(std::string_view frame,const std::atomic<bool>* closed){auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.config/observer@2"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+const CallContext call=detail::call_context_of(v,closed);detail::CallScope scope(&call);
 try{
 if(v.method=="Observe"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_config_observer_v2_observe_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_observe(args);return detail::service_reply(v,payload);}
+if(v.method=="ObserveKeys"){
+detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_config_observer_v2_observe_keys_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_observe_keys(args);return detail::service_reply(v,payload);}
 throw ServiceError("unknown_method","");}catch(const ServiceError&e){return detail::service_reply(v,"",&e);}catch(const Refusal&e){ServiceError error(e.word,"");return detail::service_reply(v,"",&error);}
 }
 private:
@@ -6709,11 +7016,22 @@ Raw invoke_observe(const detail::OAConfigObserverV2ObserveArguments&args){
 ConfigObservationV2 result{};
 try{
 result=handler.observe(args.cursor,args.wait_ms);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAConfigObserverV2ObserveResult value;
 value.value=result;
 Raw payload;detail::enc_oa_config_observer_v2_observe_result(payload,value,1);detail::Reader r{payload};r.depth=1;r.skip_ws();detail::decode_oa_config_observer_v2_observe_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");return payload;
+}catch(...){throw ServiceError("invalid_result","");}
+}
+Raw invoke_observe_keys(const detail::OAConfigObserverV2ObserveKeysArguments&args){
+ConfigObservationV2 result{};
+try{
+result=handler.observe_keys(args.names,args.cursor,args.wait_ms);
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
+try{
+detail::OAConfigObserverV2ObserveKeysResult value;
+value.value=result;
+Raw payload;detail::enc_oa_config_observer_v2_observe_keys_result(payload,value,1);detail::Reader r{payload};r.depth=1;r.skip_ws();detail::decode_oa_config_observer_v2_observe_keys_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");return payload;
 }catch(...){throw ServiceError("invalid_result","");}
 }
 private:
@@ -6722,7 +7040,7 @@ bool(*ready_hook_)(void*,std::string&)=nullptr;
 std::pair<std::vector<std::string>,std::map<std::string,std::string>>(*metadata_hook_)(void*)=nullptr;
 };
 
-inline constexpr std::string_view kConfigCatalogueJSON = "[{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep cached objects up to this size.\",\"group\":\"storage\",\"key\":\"cache_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"},{\"bytes\":68719476736,\"kind\":\"bytes\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854775807,\"min\":0}},{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep cached objects for this long.\",\"group\":\"storage\",\"key\":\"cache_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":604800000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"},{\"duration_ms\":7776000000,\"kind\":\"duration\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854,\"min\":0}},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"duration_ms\":864000000,\"kind\":\"duration\"},\"description\":\"Keep temporary objects for this long.\",\"group\":\"storage\",\"key\":\"tmp_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":86400000,\"kind\":\"duration\"},{\"duration_ms\":864000000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"}],\"range\":{\"max\":9223372036854,\"min\":1}},{\"allows_unlimited\":true,\"apply\":\"live\",\"default_description\":\"10% of the drive, at most 4 GB\",\"description\":\"Keep logs up to this size.\",\"group\":\"storage\",\"key\":\"logs_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":1073741824,\"kind\":\"bytes\"},{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854775807,\"min\":0}},{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep logs for this long.\",\"group\":\"storage\",\"key\":\"logs_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":604800000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"},{\"duration_ms\":7776000000,\"kind\":\"duration\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854,\"min\":0}},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"boolean\":true,\"kind\":\"boolean\"},\"description\":\"Start a closed agent to answer a question.\",\"group\":\"messages\",\"key\":\"messages_start_questions\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"kind\":\"boolean\"},\"description\":\"Start a closed agent for a note.\",\"group\":\"messages\",\"key\":\"messages_start_notes\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"choices\":[\"1\",\"2\",\"4\"],\"default\":{\"choice\":\"1\",\"kind\":\"choice\"},\"description\":\"Limit each agent to this many starts each hour.\",\"group\":\"messages\",\"key\":\"messages_start_per_hour\",\"kind\":\"choice\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"choice\":\"1\",\"kind\":\"choice\"},{\"choice\":\"2\",\"kind\":\"choice\"},{\"choice\":\"4\",\"kind\":\"choice\"}]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"kind\":\"boolean\"},\"description\":\"Open the agent's app when it cannot start for a message.\",\"group\":\"messages\",\"key\":\"messages_start_open_app\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"boolean\":true,\"kind\":\"boolean\"},\"description\":\"Keep saved prompt data for faster replies.\",\"group\":\"models\",\"key\":\"prompt_cache_persist\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"bytes\":4294967296,\"kind\":\"bytes\"},\"description\":\"Keep saved prompt data up to this size.\",\"group\":\"models\",\"key\":\"prompt_cache_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":2147483648,\"kind\":\"bytes\"},{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":8589934592,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"}],\"range\":{\"max\":9223372036854775807,\"min\":1}},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"Context each conversation gets, for each local model.\",\"group\":\"models\",\"key\":\"model_context\",\"kind\":\"text_map\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"restart\",\"description\":\"Network job store address.\",\"group\":\"downloads\",\"key\":\"nas_store\",\"kind\":\"text\",\"lockable\":false,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"Download delegates that are switched off, with their reasons.\",\"group\":\"downloads\",\"key\":\"disabled_download_delegates\",\"kind\":\"text_map\",\"lockable\":false,\"lowest_location\":\"machine\",\"presets\":[]}]";
+inline constexpr std::string_view kConfigCatalogueJSON = "[{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep cached objects up to this size.\",\"group\":\"storage\",\"key\":\"cache_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"},{\"bytes\":68719476736,\"kind\":\"bytes\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854775807,\"min\":0}},{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep cached objects for this long.\",\"group\":\"storage\",\"key\":\"cache_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":604800000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"},{\"duration_ms\":7776000000,\"kind\":\"duration\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854,\"min\":0}},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"duration_ms\":864000000,\"kind\":\"duration\"},\"description\":\"Keep temporary objects for this long.\",\"group\":\"storage\",\"key\":\"tmp_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":86400000,\"kind\":\"duration\"},{\"duration_ms\":864000000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"}],\"range\":{\"max\":9223372036854,\"min\":1}},{\"allows_unlimited\":true,\"apply\":\"live\",\"default\":{\"kind\":\"unlimited\"},\"description\":\"Limit the space each app's stored content uses.\",\"group\":\"storage\",\"key\":\"storage_app_budget\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":1073741824,\"kind\":\"bytes\"},{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854775807,\"min\":1}},{\"allows_unlimited\":true,\"apply\":\"live\",\"default_description\":\"10% of the drive, at most 4 GB\",\"description\":\"Keep logs up to this size.\",\"group\":\"storage\",\"key\":\"logs_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":1073741824,\"kind\":\"bytes\"},{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854775807,\"min\":0}},{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep logs for this long.\",\"group\":\"storage\",\"key\":\"logs_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":604800000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"},{\"duration_ms\":7776000000,\"kind\":\"duration\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854,\"min\":0}},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"boolean\":true,\"kind\":\"boolean\"},\"description\":\"Start a closed agent to answer a question.\",\"group\":\"messages\",\"key\":\"messages_start_questions\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"kind\":\"boolean\"},\"description\":\"Start a closed agent for a note.\",\"group\":\"messages\",\"key\":\"messages_start_notes\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"choices\":[\"1\",\"2\",\"4\"],\"default\":{\"choice\":\"1\",\"kind\":\"choice\"},\"description\":\"Limit each agent to this many starts each hour.\",\"group\":\"messages\",\"key\":\"messages_start_per_hour\",\"kind\":\"choice\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"choice\":\"1\",\"kind\":\"choice\"},{\"choice\":\"2\",\"kind\":\"choice\"},{\"choice\":\"4\",\"kind\":\"choice\"}]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"kind\":\"boolean\"},\"description\":\"Open the agent's app when it cannot start for a message.\",\"group\":\"messages\",\"key\":\"messages_start_open_app\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"boolean\":true,\"kind\":\"boolean\"},\"description\":\"Keep saved prompt data for faster replies.\",\"group\":\"models\",\"key\":\"prompt_cache_persist\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"bytes\":4294967296,\"kind\":\"bytes\"},\"description\":\"Keep saved prompt data up to this size.\",\"group\":\"models\",\"key\":\"prompt_cache_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":2147483648,\"kind\":\"bytes\"},{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":8589934592,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"}],\"range\":{\"max\":9223372036854775807,\"min\":1}},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"A new value clears saved prompt data.\",\"group\":\"models\",\"key\":\"prompt_cache_clear\",\"kind\":\"text\",\"lockable\":false,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"Context each conversation gets, for each local model.\",\"group\":\"models\",\"key\":\"model_context\",\"kind\":\"text_map\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"restart\",\"deprecated\":\"Ignored since 0.9.0. The download archive folder is the network folder downloads use.\",\"description\":\"Network job store address.\",\"group\":\"downloads\",\"key\":\"nas_store\",\"kind\":\"text\",\"lockable\":false,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"Folder of the download archive, which downloads check first and keep a copy in.\",\"group\":\"downloads\",\"key\":\"download.archive_folder\",\"kind\":\"text\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"Download delegates that are switched off, with their reasons.\",\"group\":\"downloads\",\"key\":\"disabled_download_delegates\",\"kind\":\"text_map\",\"lockable\":false,\"lowest_location\":\"machine\",\"presets\":[]}]";
 
 inline void validate_config_value(const Value& v) { if (!((wire_name(v.kind) == "unlimited" || wire_name(v.kind) == "boolean" || wire_name(v.kind) == "integer" || wire_name(v.kind) == "bytes" || wire_name(v.kind) == "duration" || wire_name(v.kind) == "text" || wire_name(v.kind) == "choice" || wire_name(v.kind) == "text_list" || wire_name(v.kind) == "text_map") && (wire_name(v.kind) == "boolean" || !v.boolean) && (wire_name(v.kind) == "integer" || v.integer == 0) && (wire_name(v.kind) == "bytes" || v.bytes == 0) && (wire_name(v.kind) == "duration" || v.duration_ms == 0) && (wire_name(v.kind) == "text" || v.text == "") && (wire_name(v.kind) == "choice" || v.choice == "") && (wire_name(v.kind) == "text_list" || v.text_list.empty()) && (wire_name(v.kind) == "text_map" || v.text_map.empty()))) throw Refusal("bad_value",0); (void)from_json<Value>(to_json(v)); }
 

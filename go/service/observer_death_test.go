@@ -89,7 +89,7 @@ func observerRearms(t *testing.T, remove func(dir string) error) {
 	logged.Lock()
 	defer logged.Unlock()
 	joined := strings.Join(logged.lines, "\n")
-	if !strings.Contains(joined, "went away") || !strings.Contains(joined, "watching the configuration folder again") {
+	if !strings.Contains(joined, "notification source ended") || !strings.Contains(joined, "watching the configuration folder again") {
 		t.Fatalf("repair not logged: %q", joined)
 	}
 }

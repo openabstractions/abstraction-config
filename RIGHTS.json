@@ -15,7 +15,8 @@
         "owner_contract": "abstraction.config/reader@2",
         "operations": [
           "abstraction.config/reader@2#Read",
-          "abstraction.config/observer@2#Observe"
+          "abstraction.config/observer@2#Observe",
+          "abstraction.config/observer@2#ObserveKeys"
         ],
         "resource_profile": "abstraction.rights/legacy-exact-string@1",
         "resource_type": "string (exact catalogue key)",

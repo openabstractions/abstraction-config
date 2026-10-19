@@ -201,6 +201,12 @@ export const ObservationOutcomeV2 = Object.freeze({
   Failed: "failed",
 });
 
+export const Mechanism = Object.freeze({
+  Native: "native",
+  Polled: "polled",
+  None: "none",
+});
+
 export const ServiceErrorCode = Object.freeze({
   HandlerError: "handler_error",
   InvalidResult: "invalid_result",
@@ -208,6 +214,7 @@ export const ServiceErrorCode = Object.freeze({
   UnknownService: "unknown_service",
   UnknownMethod: "unknown_method",
   WrongMode: "wrong_mode",
+  Internal: "internal",
   StorageUnavailable: "storage_unavailable",
   CallerUnavailable: "caller_unavailable",
   IdentityRequired: "identity_required",
@@ -1184,6 +1191,13 @@ function writeConfigObservationV2(out, v, depth) {
   }
   { const n = ENC.encode(v.cause).length; if (n > 512) throw new Refusal("bad_value",0); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cause)) throw new Refusal("bad_value",0);
+  { const n = v.changed.length; if (n > 64) throw new Refusal("bad_value",0); }
+  if (Array.isArray(v.changed)) { for (const oaElement of v.changed) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  } } }
+  if (Array.isArray(v.changed)) { for (const oaElement of v.changed) { if (typeof oaElement === "string") {
+  if (!/^[A-Za-z0-9_.-]*$/.test(oaElement)) throw new Refusal("bad_value",0);
+  } } }
     if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
     if (v.outcome !== "changed" && v.outcome !== "unchanged" && v.outcome !== "gap" && v.outcome !== "unavailable" && v.outcome !== "unsupported" && v.outcome !== "invalid" && v.outcome !== "not_permitted" && v.outcome !== "corrupt" && v.outcome !== "forbidden" && v.outcome !== "failed") { throw new Refusal("bad_enum",0); }
   out.byte(0x7b);
@@ -1263,6 +1277,15 @@ function writeConfigObservationV2(out, v, depth) {
     esc(out, v.cause);
   }
   encodedCounter.check(out.b, 262144);
+  if (v.changed.length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "changed");
+    out.ascii(": ");
+    strs(out, v.changed, depth + 1);
+  }
+  encodedCounter.check(out.b, 262144);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1274,6 +1297,9 @@ function writeDescribeResult(out, v, depth) {
   { const n = v.descriptors.length; if (n > 64) throw new Refusal("bad_value",0); }
     if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
     if (v.outcome !== "read" && v.outcome !== "corrupt" && v.outcome !== "not_permitted" && v.outcome !== "unavailable" && v.outcome !== "invalid" && v.outcome !== "forbidden") { throw new Refusal("bad_enum",0); }
+    if (v.mechanism !== null) {
+    if (typeof v.mechanism !== "string") throw new Refusal("wrong_type",0);
+    }
   out.byte(0x7b);
   out.byte(0x0a);
   pad(out, depth + 1);
@@ -1295,6 +1321,15 @@ function writeDescribeResult(out, v, depth) {
     esc(out, "refusal");
     out.ascii(": ");
     writeOAImported0(out, v.refusal, depth + 1);
+  }
+  encodedCounter.check(out.b, 262144);
+  if (v.mechanism !== undefined && v.mechanism !== null) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "mechanism");
+    out.ascii(": ");
+    esc(out, v.mechanism);
   }
   encodedCounter.check(out.b, 262144);
   out.byte(0x0a);
@@ -1433,7 +1468,43 @@ function writeOAConfigObserverV2ObserveArguments(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeOAConfigObserverV2ObserveKeysArguments(out, v, depth) {
+  { const n = v.names.length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (Array.isArray(v.names)) { for (const oaElement of v.names) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  } } }
+  if (Array.isArray(v.names)) { for (const oaElement of v.names) { if (typeof oaElement === "string") {
+  if (!/^[A-Za-z0-9_.-]*$/.test(oaElement)) throw new Refusal("bad_value",0);
+  } } }
+  { const n = ENC.encode(v.cursor).length; if (n > 512) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw new Refusal("bad_value",0);
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "names");
+  out.ascii(": ");
+  strs(out, v.names, depth + 1);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "cursor");
+  out.ascii(": ");
+  esc(out, v.cursor);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "wait_ms");
+  out.ascii(": ");
+  num(out, v.waitMs);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOAServiceFrame(out, v, depth) {
+  if (v.timeoutMs !== undefined && (typeof v.timeoutMs !== "bigint")) throw new Refusal("wrong_type", 0);
+  if (v.timeoutMs !== undefined && v.timeoutMs !== null && (v.timeoutMs < -9223372036854775808n || v.timeoutMs > 9223372036854775807n)) throw new Refusal("number_spelling", 0);
   out.byte(0x7b);
   out.byte(0x0a);
   pad(out, depth + 1);
@@ -1458,6 +1529,14 @@ function writeOAServiceFrame(out, v, depth) {
   esc(out, "arguments");
   out.ascii(": ");
   for (const byte of (typeof v.arguments === "string" ? ENC.encode(v.arguments) : v.arguments)) out.byte(byte);
+  if (v.timeoutMs !== undefined) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "timeout_ms");
+    out.ascii(": ");
+    num(out, v.timeoutMs);
+  }
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1614,6 +1693,18 @@ function writeOAConfigEditorV2ReplaceUserResult(out, v, depth) {
 }
 
 function writeOAConfigObserverV2ObserveResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeConfigObservationV2(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAConfigObserverV2ObserveKeysResult(out, v, depth) {
   out.byte(0x7b);
   out.byte(0x0a);
   pad(out, depth + 1);
@@ -2139,15 +2230,20 @@ export function newUserReplaceResultV2() {
 // One latest effective snapshot. Values, lock state and restart-pending state
 // invalidate the revision. No process overrides cross the wire or bind this
 // cursor. Restart gives gap. Unchanged carries the original cursor and no
-// snapshot.
+// snapshot. On changed, changed lists the keys whose entry or refusal differs
+// from the snapshot the supplied cursor names. It is absent when no cursor was
+// supplied or the service no longer holds its snapshot, and the reader then
+// treats every key as changed.
 export function newConfigObservationV2() {
-  return { outcome: "", cursor: "", snapshot: null, problem: null, corruptOffset: 0n, corruptSource: null, refusal: null, ageMs: undefined, cause: "" };
+  return { outcome: "", cursor: "", snapshot: null, problem: null, corruptOffset: 0n, corruptSource: null, refusal: null, ageMs: undefined, cause: "", changed: [] };
 }
 
 // read carries the complete bounded catalogue; every refusal carries an empty
-// list. CFG-S3 declares the bounded-catalogue paging divergence.
+// list. CFG-S3 declares the bounded-catalogue paging divergence. mechanism
+// names how observer@2 learns of change. It is none when the provider has no
+// change source, and absent while its source is not running.
 export function newDescribeResult() {
-  return { outcome: "", descriptors: [], refusal: null };
+  return { outcome: "", descriptors: [], refusal: null, mechanism: null };
 }
 
 function newOAConfigReaderReadArguments() {
@@ -2186,8 +2282,12 @@ function newOAConfigObserverV2ObserveArguments() {
   return { cursor: "", waitMs: 0n };
 }
 
+function newOAConfigObserverV2ObserveKeysArguments() {
+  return { names: [], cursor: "", waitMs: 0n };
+}
+
 function newOAServiceFrame() {
-  return { version: 0, service: "", method: "", arguments: "" };
+  return { version: 0, service: "", method: "", arguments: "", timeoutMs: undefined };
 }
 
 function newOAServiceReply() {
@@ -2231,6 +2331,10 @@ function newOAConfigEditorV2ReplaceUserResult() {
 }
 
 function newOAConfigObserverV2ObserveResult() {
+  return { value: newConfigObservationV2() };
+}
+
+function newOAConfigObserverV2ObserveKeysResult() {
   return { value: newConfigObservationV2() };
 }
 
@@ -3457,6 +3561,10 @@ function readConfigObservationV2(r) {
         if (seen & 256) throw r.refuse("duplicate_field");
         seen |= 256;
         v.cause = r.string();
+      } else if (key === "changed") {
+        if (seen & 512) throw r.refuse("duplicate_field");
+        seen |= 512;
+        v.changed = r.strList();
       } else {
         r.skipValue();
       }
@@ -3477,6 +3585,13 @@ function readConfigObservationV2(r) {
   }
   { const n = ENC.encode(v.cause).length; if (n > 512) throw r.refuse("bad_value"); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cause)) throw r.refuse("bad_value");
+  { const n = v.changed.length; if (n > 64) throw r.refuse("bad_value"); }
+  if (Array.isArray(v.changed)) { for (const oaElement of v.changed) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  } } }
+  if (Array.isArray(v.changed)) { for (const oaElement of v.changed) { if (typeof oaElement === "string") {
+  if (!/^[A-Za-z0-9_.-]*$/.test(oaElement)) throw r.refuse("bad_value");
+  } } }
     if (v.outcome !== "changed" && v.outcome !== "unchanged" && v.outcome !== "gap" && v.outcome !== "unavailable" && v.outcome !== "unsupported" && v.outcome !== "invalid" && v.outcome !== "not_permitted" && v.outcome !== "corrupt" && v.outcome !== "forbidden" && v.outcome !== "failed") { throw r.refuse("bad_enum"); }
   return v;
 }
@@ -3510,6 +3625,10 @@ function readDescribeResult(r) {
         if (seen & 4) throw r.refuse("duplicate_field");
         seen |= 4;
         v.refusal = readOAImported0(r);
+      } else if (key === "mechanism") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.mechanism = r.string();
       } else {
         r.skipValue();
       }
@@ -3863,6 +3982,59 @@ function readOAConfigObserverV2ObserveArguments(r) {
   return v;
 }
 
+function readOAConfigObserverV2ObserveKeysArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAConfigObserverV2ObserveKeysArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "names") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.names = r.strList();
+      } else if (key === "cursor") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.cursor = r.string();
+      } else if (key === "wait_ms") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.waitMs = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
+  { const n = v.names.length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (Array.isArray(v.names)) { for (const oaElement of v.names) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  } } }
+  if (Array.isArray(v.names)) { for (const oaElement of v.names) { if (typeof oaElement === "string") {
+  if (!/^[A-Za-z0-9_.-]*$/.test(oaElement)) throw r.refuse("bad_value");
+  } } }
+  { const n = ENC.encode(v.cursor).length; if (n > 512) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw r.refuse("bad_value");
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw r.refuse("bad_value");
+  return v;
+}
+
 function readOAServiceFrame(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -3895,6 +4067,10 @@ function readOAServiceFrame(r) {
         if (seen & 8) throw r.refuse("duplicate_field");
         seen |= 8;
         v.arguments = r.rawValue();
+      } else if (key === "timeout_ms") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.timeoutMs = r.integer(-9223372036854775808n, 9223372036854775807n);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -4315,6 +4491,41 @@ function readOAConfigObserverV2ObserveResult(r) {
   return v;
 }
 
+function readOAConfigObserverV2ObserveKeysResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAConfigObserverV2ObserveKeysResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readConfigObservationV2(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
 export function decode(data) {
   const r = new Reader(data);
   r.ws();
@@ -4458,8 +4669,8 @@ _serviceRecords["ReadResult"] = [["outcome","string","never"],["entries","list<E
 _serviceRecords["UserSnapshotV2"] = [["entries","list<Entry>","never"],["revision","string","never"],];
 _serviceRecords["UserReadResultV2"] = [["outcome","string","never"],["snapshot","UserSnapshotV2","absent"],["problem","KeyProblem","absent"],["corruptOffset","i64","zero"],["refusal","OAImported0","absent"],];
 _serviceRecords["UserReplaceResultV2"] = [["outcome","string","never"],["snapshot","UserSnapshotV2","absent"],["refused","list<KeyProblem>","zero"],["corruptOffset","i64","zero"],["refusal","OAImported0","absent"],];
-_serviceRecords["ConfigObservationV2"] = [["outcome","string","never"],["cursor","string","never"],["snapshot","ReadResult","absent"],["problem","KeyProblem","absent"],["corruptOffset","i64","zero"],["corruptSource","ConfigSource","absent"],["refusal","OAImported0","absent"],["ageMs","i64","absent"],["cause","string","zero"],];
-_serviceRecords["DescribeResult"] = [["outcome","string","never"],["descriptors","list<KeyDescriptor>","never"],["refusal","OAImported0","absent"],];
+_serviceRecords["ConfigObservationV2"] = [["outcome","string","never"],["cursor","string","never"],["snapshot","ReadResult","absent"],["problem","KeyProblem","absent"],["corruptOffset","i64","zero"],["corruptSource","ConfigSource","absent"],["refusal","OAImported0","absent"],["ageMs","i64","absent"],["cause","string","zero"],["changed","list<string>","zero"],];
+_serviceRecords["DescribeResult"] = [["outcome","string","never"],["descriptors","list<KeyDescriptor>","never"],["refusal","OAImported0","absent"],["mechanism","string","absent"],];
 _serviceRecords["OAConfigReaderReadArguments"] = [["overrides","RunOverrides","never"],];
 _serviceRecords["OAConfigEditorReadUserArguments"] = [];
 _serviceRecords["OAConfigEditorReplaceUserArguments"] = [["expectedRevision","string","never"],["values","UserSettings","never"],];
@@ -4469,7 +4680,8 @@ _serviceRecords["OAConfigReaderV2DescribeArguments"] = [];
 _serviceRecords["OAConfigEditorV2ReadUserArguments"] = [];
 _serviceRecords["OAConfigEditorV2ReplaceUserArguments"] = [["expectedRevision","string","never"],["changes","list<Change>","never"],];
 _serviceRecords["OAConfigObserverV2ObserveArguments"] = [["cursor","string","never"],["waitMs","i64","never"],];
-_serviceRecords["OAServiceFrame"] = [["version","i32","never"],["service","string","never"],["method","string","never"],["arguments","json","never"],];
+_serviceRecords["OAConfigObserverV2ObserveKeysArguments"] = [["names","list<string>","never"],["cursor","string","never"],["waitMs","i64","never"],];
+_serviceRecords["OAServiceFrame"] = [["version","i32","never"],["service","string","never"],["method","string","never"],["arguments","json","never"],["timeoutMs","i64","absent"],];
 _serviceRecords["OAServiceReply"] = [["version","i32","never"],["service","string","never"],["method","string","never"],["ok","bool","never"],["payload","json","never"],];
 _serviceRecords["OAServiceError"] = [["code","string","never"],["message","string","never"],];
 _serviceRecords["OAConfigReaderReadResult"] = [["value","Snapshot","never"],];
@@ -4481,13 +4693,26 @@ _serviceRecords["OAConfigReaderV2DescribeResult"] = [["value","DescribeResult","
 _serviceRecords["OAConfigEditorV2ReadUserResult"] = [["value","UserReadResultV2","never"],];
 _serviceRecords["OAConfigEditorV2ReplaceUserResult"] = [["value","UserReplaceResultV2","never"],];
 _serviceRecords["OAConfigObserverV2ObserveResult"] = [["value","ConfigObservationV2","never"],];
+_serviceRecords["OAConfigObserverV2ObserveKeysResult"] = [["value","ConfigObservationV2","never"],];
 
-function _serviceRequest(service, method, argumentsBytes) {
+function _serviceRequest(service, method, argumentsBytes, timeoutMs) {
   return _serviceEncode(writeOAServiceFrame, {
-    version:1, service, method, arguments:new TextDecoder("utf-8",{fatal:true}).decode(argumentsBytes)
+    version:1, service, method, arguments:new TextDecoder("utf-8",{fatal:true}).decode(argumentsBytes), timeoutMs
   },0);
 }
 
+function _serviceExchange(transport, frame, service, method, argumentsBytes) {
+  const timedExchange = transport.exchangeFrameTimed;
+  if (typeof timedExchange !== "function") return transport.exchangeFrame(frame);
+  const timed = _serviceRequest(service, method, argumentsBytes, 0n);
+  const decoded = _serviceDecode(readOAServiceFrame, timed, 0);
+  // The generated depth-zero writer ends its last member with 0, LF, and }.
+  const at = timed.length - 3;
+  if (decoded.timeoutMs !== 0n || timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
+    throw new Refusal("malformed", Math.max(0,at));
+  }
+  return timedExchange.call(transport, frame, timed.subarray(0,at), timed.subarray(at+1));
+}
 function _serviceResponse(frame, service, method) {
   if (!(frame instanceof Uint8Array)) throw new TypeError("transport frame must be Uint8Array");
   const reply = _serviceDecode(readOAServiceReply, frame, 0);
@@ -4511,7 +4736,8 @@ export class ConfigReaderClient {
     const _payload = _serviceEncode(writeOAConfigReaderReadArguments, _args, 1);
     _serviceDecode(readOAConfigReaderReadArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.config/reader@1", "Read", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.config/reader@1", "Read");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.config/reader@1", "Read", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.config/reader@1", "Read");
     const _result = _serviceDecode(readOAConfigReaderReadResult, _reply, 1);
     return _result.value;
   }
@@ -4527,7 +4753,8 @@ export class ConfigEditorClient {
     const _payload = _serviceEncode(writeOAConfigEditorReadUserArguments, _args, 1);
     _serviceDecode(readOAConfigEditorReadUserArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.config/editor@1", "ReadUser", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.config/editor@1", "ReadUser");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.config/editor@1", "ReadUser", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.config/editor@1", "ReadUser");
     const _result = _serviceDecode(readOAConfigEditorReadUserResult, _reply, 1);
     return _result.value;
   }
@@ -4540,7 +4767,8 @@ export class ConfigEditorClient {
     const _payload = _serviceEncode(writeOAConfigEditorReplaceUserArguments, _args, 1);
     _serviceDecode(readOAConfigEditorReplaceUserArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.config/editor@1", "ReplaceUser", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.config/editor@1", "ReplaceUser");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.config/editor@1", "ReplaceUser", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.config/editor@1", "ReplaceUser");
     const _result = _serviceDecode(readOAConfigEditorReplaceUserResult, _reply, 1);
     return _result.value;
   }
@@ -4559,7 +4787,8 @@ export class ConfigObserverClient {
     const _payload = _serviceEncode(writeOAConfigObserverObserveArguments, _args, 1);
     _serviceDecode(readOAConfigObserverObserveArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.config/observer@1", "Observe", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.config/observer@1", "Observe");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.config/observer@1", "Observe", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.config/observer@1", "Observe");
     const _result = _serviceDecode(readOAConfigObserverObserveResult, _reply, 1);
     if ((_result.value.outcome === "snapshot") !== (_result.value.snapshot !== undefined && _result.value.snapshot !== null)) throw new ServiceError("invalid_result", "");
     return _result.value;
@@ -4585,7 +4814,8 @@ export class ConfigReaderV2Client {
     const _payload = _serviceEncode(writeOAConfigReaderV2ReadArguments, _args, 1);
     _serviceDecode(readOAConfigReaderV2ReadArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.config/reader@2", "Read", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.config/reader@2", "Read");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.config/reader@2", "Read", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.config/reader@2", "Read");
     const _result = _serviceDecode(readOAConfigReaderV2ReadResult, _reply, 1);
     if ((_result.value.outcome === "corrupt") !== (_result.value.corruptSource !== undefined && _result.value.corruptSource !== null)) throw new ServiceError("invalid_result", "");
     return _result.value;
@@ -4597,7 +4827,8 @@ export class ConfigReaderV2Client {
     const _payload = _serviceEncode(writeOAConfigReaderV2DescribeArguments, _args, 1);
     _serviceDecode(readOAConfigReaderV2DescribeArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.config/reader@2", "Describe", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.config/reader@2", "Describe");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.config/reader@2", "Describe", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.config/reader@2", "Describe");
     const _result = _serviceDecode(readOAConfigReaderV2DescribeResult, _reply, 1);
     return _result.value;
   }
@@ -4613,7 +4844,8 @@ export class ConfigEditorV2Client {
     const _payload = _serviceEncode(writeOAConfigEditorV2ReadUserArguments, _args, 1);
     _serviceDecode(readOAConfigEditorV2ReadUserArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.config/editor@2", "ReadUser", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.config/editor@2", "ReadUser");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.config/editor@2", "ReadUser", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.config/editor@2", "ReadUser");
     const _result = _serviceDecode(readOAConfigEditorV2ReadUserResult, _reply, 1);
     if ((_result.value.outcome === "read") !== (_result.value.snapshot !== undefined && _result.value.snapshot !== null)) throw new ServiceError("invalid_result", "");
     return _result.value;
@@ -4627,7 +4859,8 @@ export class ConfigEditorV2Client {
     const _payload = _serviceEncode(writeOAConfigEditorV2ReplaceUserArguments, _args, 1);
     _serviceDecode(readOAConfigEditorV2ReplaceUserArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.config/editor@2", "ReplaceUser", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.config/editor@2", "ReplaceUser");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.config/editor@2", "ReplaceUser", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.config/editor@2", "ReplaceUser");
     const _result = _serviceDecode(readOAConfigEditorV2ReplaceUserResult, _reply, 1);
     return _result.value;
   }
@@ -4645,7 +4878,8 @@ export class ConfigObserverV2Client {
     const _payload = _serviceEncode(writeOAConfigObserverV2ObserveArguments, _args, 1);
     _serviceDecode(readOAConfigObserverV2ObserveArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.config/observer@2", "Observe", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.config/observer@2", "Observe");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.config/observer@2", "Observe", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.config/observer@2", "Observe");
     const _result = _serviceDecode(readOAConfigObserverV2ObserveResult, _reply, 1);
     return _result.value;
   }
@@ -4657,10 +4891,87 @@ export class ConfigObserverV2Client {
       next() { const _observePending=_observeTail.then(async()=>{ if(_observeClosed)return {done:true,value:undefined}; const _observePage=await _observeClient.observe(cursor, waitMs); cursor=_observePage["cursor"];return {done:false,value:_observePage}; }); _observeTail=_observePending.catch(()=>{});return _observePending; },
       async return() { _observeClosed=true;return {done:true,value:undefined}; } };
   }
+
+  async observeKeys(names, cursor, waitMs) {
+    const _args = newOAConfigObserverV2ObserveKeysArguments();
+    _args.names = names;
+    _args.cursor = cursor;
+    _args.waitMs = waitMs;
+    _serviceCheck("OAConfigObserverV2ObserveKeysArguments", _args);
+    const _payload = _serviceEncode(writeOAConfigObserverV2ObserveKeysArguments, _args, 1);
+    _serviceDecode(readOAConfigObserverV2ObserveKeysArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.config/observer@2", "ObserveKeys", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.config/observer@2", "ObserveKeys", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.config/observer@2", "ObserveKeys");
+    const _result = _serviceDecode(readOAConfigObserverV2ObserveKeysResult, _reply, 1);
+    return _result.value;
+  }
+
+  observeKeysPages(names, cursor, waitMs) {
+    if (typeof waitMs!=="bigint" || waitMs < 0n || waitMs > 30000n) throw new RangeError("observe wait_ms is 0..30000");
+    const _observeClient=this; let _observeTail=Promise.resolve(), _observeClosed=false;
+    return { [Symbol.asyncIterator]() { return this; },
+      next() { const _observePending=_observeTail.then(async()=>{ if(_observeClosed)return {done:true,value:undefined}; const _observePage=await _observeClient.observeKeys(names, cursor, waitMs); cursor=_observePage["cursor"];return {done:false,value:_observePage}; }); _observeTail=_observePending.catch(()=>{});return _observePending; },
+      async return() { _observeClosed=true;return {done:true,value:undefined}; } };
+  }
 }
 export const ConfigObserverV2Service = Object.freeze({wireName:"abstraction.config/observer@2",Client:ConfigObserverV2Client});
 
-export const CONFIG_CATALOGUE_JSON = "[{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep cached objects up to this size.\",\"group\":\"storage\",\"key\":\"cache_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"},{\"bytes\":68719476736,\"kind\":\"bytes\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854775807,\"min\":0}},{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep cached objects for this long.\",\"group\":\"storage\",\"key\":\"cache_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":604800000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"},{\"duration_ms\":7776000000,\"kind\":\"duration\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854,\"min\":0}},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"duration_ms\":864000000,\"kind\":\"duration\"},\"description\":\"Keep temporary objects for this long.\",\"group\":\"storage\",\"key\":\"tmp_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":86400000,\"kind\":\"duration\"},{\"duration_ms\":864000000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"}],\"range\":{\"max\":9223372036854,\"min\":1}},{\"allows_unlimited\":true,\"apply\":\"live\",\"default_description\":\"10% of the drive, at most 4 GB\",\"description\":\"Keep logs up to this size.\",\"group\":\"storage\",\"key\":\"logs_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":1073741824,\"kind\":\"bytes\"},{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854775807,\"min\":0}},{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep logs for this long.\",\"group\":\"storage\",\"key\":\"logs_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":604800000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"},{\"duration_ms\":7776000000,\"kind\":\"duration\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854,\"min\":0}},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"boolean\":true,\"kind\":\"boolean\"},\"description\":\"Start a closed agent to answer a question.\",\"group\":\"messages\",\"key\":\"messages_start_questions\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"kind\":\"boolean\"},\"description\":\"Start a closed agent for a note.\",\"group\":\"messages\",\"key\":\"messages_start_notes\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"choices\":[\"1\",\"2\",\"4\"],\"default\":{\"choice\":\"1\",\"kind\":\"choice\"},\"description\":\"Limit each agent to this many starts each hour.\",\"group\":\"messages\",\"key\":\"messages_start_per_hour\",\"kind\":\"choice\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"choice\":\"1\",\"kind\":\"choice\"},{\"choice\":\"2\",\"kind\":\"choice\"},{\"choice\":\"4\",\"kind\":\"choice\"}]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"kind\":\"boolean\"},\"description\":\"Open the agent's app when it cannot start for a message.\",\"group\":\"messages\",\"key\":\"messages_start_open_app\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"boolean\":true,\"kind\":\"boolean\"},\"description\":\"Keep saved prompt data for faster replies.\",\"group\":\"models\",\"key\":\"prompt_cache_persist\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"bytes\":4294967296,\"kind\":\"bytes\"},\"description\":\"Keep saved prompt data up to this size.\",\"group\":\"models\",\"key\":\"prompt_cache_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":2147483648,\"kind\":\"bytes\"},{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":8589934592,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"}],\"range\":{\"max\":9223372036854775807,\"min\":1}},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"Context each conversation gets, for each local model.\",\"group\":\"models\",\"key\":\"model_context\",\"kind\":\"text_map\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"restart\",\"description\":\"Network job store address.\",\"group\":\"downloads\",\"key\":\"nas_store\",\"kind\":\"text\",\"lockable\":false,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"Download delegates that are switched off, with their reasons.\",\"group\":\"downloads\",\"key\":\"disabled_download_delegates\",\"kind\":\"text_map\",\"lockable\":false,\"lowest_location\":\"machine\",\"presets\":[]}]";
+/** The contract identity resolveConfigReader requests. */
+export const configReaderContract = "abstraction.config/reader@1";
+/** Bind abstraction.config/reader@1 through a facade Machine. Per-user configuration read service. */
+export async function resolveConfigReader(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(configReaderContract, {guarantees, scope});
+  return new ConfigReaderClient(binding);
+}
+
+/** The contract identity resolveConfigEditor requests. */
+export const configEditorContract = "abstraction.config/editor@1";
+/** Bind abstraction.config/editor@1 through a facade Machine. Same-account [Program](https://openabstractions.github.io/reference.html#concept-identity.listener-program-need)-proven user editor on the config endpoint. */
+export async function resolveConfigEditor(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(configEditorContract, {guarantees, scope});
+  return new ConfigEditorClient(binding);
+}
+
+/** The contract identity resolveConfigObserver requests. */
+export const configObserverContract = "abstraction.config/observer@1";
+/** Bind abstraction.config/observer@1 through a facade Machine. Same-account latest-snapshot long-poll observation over a provider's explicit change notification source. */
+export async function resolveConfigObserver(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(configObserverContract, {guarantees, scope, waitMs: 30000});
+  return new ConfigObserverClient(binding);
+}
+
+/** The contract identity resolveConfigReaderV2 requests. */
+export const configReaderV2Contract = "abstraction.config/reader@2";
+/** Bind abstraction.config/reader@2 through a facade Machine. Typed catalogue settings and effective provenance. */
+export async function resolveConfigReaderV2(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(configReaderV2Contract, {guarantees, scope});
+  return new ConfigReaderV2Client(binding);
+}
+
+/** The contract identity resolveConfigEditorV2 requests. */
+export const configEditorV2Contract = "abstraction.config/editor@2";
+/** Bind abstraction.config/editor@2 through a facade Machine. Same-account Program-proven user editor, narrowed by the current native edit policy. */
+export async function resolveConfigEditorV2(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(configEditorV2Contract, {guarantees, scope});
+  return new ConfigEditorV2Client(binding);
+}
+
+/** The contract identity resolveConfigObserverV2 requests. */
+export const configObserverV2Contract = "abstraction.config/observer@2";
+/** Bind abstraction.config/observer@2 through a facade Machine. Latest effective settings observation through the existing native source and bounded watch gate; no polling loop. */
+export async function resolveConfigObserverV2(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(configObserverV2Contract, {guarantees, scope, waitMs: 30000});
+  return new ConfigObserverV2Client(binding);
+}
+
+export const CONFIG_CATALOGUE_JSON = "[{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep cached objects up to this size.\",\"group\":\"storage\",\"key\":\"cache_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"},{\"bytes\":68719476736,\"kind\":\"bytes\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854775807,\"min\":0}},{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep cached objects for this long.\",\"group\":\"storage\",\"key\":\"cache_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":604800000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"},{\"duration_ms\":7776000000,\"kind\":\"duration\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854,\"min\":0}},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"duration_ms\":864000000,\"kind\":\"duration\"},\"description\":\"Keep temporary objects for this long.\",\"group\":\"storage\",\"key\":\"tmp_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":86400000,\"kind\":\"duration\"},{\"duration_ms\":864000000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"}],\"range\":{\"max\":9223372036854,\"min\":1}},{\"allows_unlimited\":true,\"apply\":\"live\",\"default\":{\"kind\":\"unlimited\"},\"description\":\"Limit the space each app's stored content uses.\",\"group\":\"storage\",\"key\":\"storage_app_budget\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":1073741824,\"kind\":\"bytes\"},{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854775807,\"min\":1}},{\"allows_unlimited\":true,\"apply\":\"live\",\"default_description\":\"10% of the drive, at most 4 GB\",\"description\":\"Keep logs up to this size.\",\"group\":\"storage\",\"key\":\"logs_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":1073741824,\"kind\":\"bytes\"},{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854775807,\"min\":0}},{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep logs for this long.\",\"group\":\"storage\",\"key\":\"logs_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":604800000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"},{\"duration_ms\":7776000000,\"kind\":\"duration\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854,\"min\":0}},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"boolean\":true,\"kind\":\"boolean\"},\"description\":\"Start a closed agent to answer a question.\",\"group\":\"messages\",\"key\":\"messages_start_questions\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"kind\":\"boolean\"},\"description\":\"Start a closed agent for a note.\",\"group\":\"messages\",\"key\":\"messages_start_notes\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"choices\":[\"1\",\"2\",\"4\"],\"default\":{\"choice\":\"1\",\"kind\":\"choice\"},\"description\":\"Limit each agent to this many starts each hour.\",\"group\":\"messages\",\"key\":\"messages_start_per_hour\",\"kind\":\"choice\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"choice\":\"1\",\"kind\":\"choice\"},{\"choice\":\"2\",\"kind\":\"choice\"},{\"choice\":\"4\",\"kind\":\"choice\"}]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"kind\":\"boolean\"},\"description\":\"Open the agent's app when it cannot start for a message.\",\"group\":\"messages\",\"key\":\"messages_start_open_app\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"boolean\":true,\"kind\":\"boolean\"},\"description\":\"Keep saved prompt data for faster replies.\",\"group\":\"models\",\"key\":\"prompt_cache_persist\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"bytes\":4294967296,\"kind\":\"bytes\"},\"description\":\"Keep saved prompt data up to this size.\",\"group\":\"models\",\"key\":\"prompt_cache_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":2147483648,\"kind\":\"bytes\"},{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":8589934592,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"}],\"range\":{\"max\":9223372036854775807,\"min\":1}},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"A new value clears saved prompt data.\",\"group\":\"models\",\"key\":\"prompt_cache_clear\",\"kind\":\"text\",\"lockable\":false,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"Context each conversation gets, for each local model.\",\"group\":\"models\",\"key\":\"model_context\",\"kind\":\"text_map\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"restart\",\"deprecated\":\"Ignored since 0.9.0. The download archive folder is the network folder downloads use.\",\"description\":\"Network job store address.\",\"group\":\"downloads\",\"key\":\"nas_store\",\"kind\":\"text\",\"lockable\":false,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"Folder of the download archive, which downloads check first and keep a copy in.\",\"group\":\"downloads\",\"key\":\"download.archive_folder\",\"kind\":\"text\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"Download delegates that are switched off, with their reasons.\",\"group\":\"downloads\",\"key\":\"disabled_download_delegates\",\"kind\":\"text_map\",\"lockable\":false,\"lowest_location\":\"machine\",\"presets\":[]}]";
 
 export function validateConfigValue(v) { if (v === null || !((v.kind === "unlimited" || v.kind === "boolean" || v.kind === "integer" || v.kind === "bytes" || v.kind === "duration" || v.kind === "text" || v.kind === "choice" || v.kind === "text_list" || v.kind === "text_map") && (v.kind === "boolean" || !v.boolean) && (v.kind === "integer" || v.integer === 0n) && (v.kind === "bytes" || v.bytes === 0n) && (v.kind === "duration" || v.durationMs === 0n) && (v.kind === "text" || v.text == "") && (v.kind === "choice" || v.choice == "") && (v.kind === "text_list" || v.textList.length === 0) && (v.kind === "text_map" || Object.keys(v.textMap).length === 0))) throw new Refusal("bad_value",0); fromJson("Value",toJson("Value",v)); }
 
@@ -4745,8 +5056,8 @@ _namedRecords["ReadResult"] = [["outcome","string","never"],["entries","list<Ent
 _namedRecords["UserSnapshotV2"] = [["entries","list<Entry>","never"],["revision","string","never"],];
 _namedRecords["UserReadResultV2"] = [["outcome","string","never"],["snapshot","UserSnapshotV2","absent"],["problem","KeyProblem","absent"],["corruptOffset","i64","zero"],["refusal","OAImported0","absent"],];
 _namedRecords["UserReplaceResultV2"] = [["outcome","string","never"],["snapshot","UserSnapshotV2","absent"],["refused","list<KeyProblem>","zero"],["corruptOffset","i64","zero"],["refusal","OAImported0","absent"],];
-_namedRecords["ConfigObservationV2"] = [["outcome","string","never"],["cursor","string","never"],["snapshot","ReadResult","absent"],["problem","KeyProblem","absent"],["corruptOffset","i64","zero"],["corruptSource","ConfigSource","absent"],["refusal","OAImported0","absent"],["ageMs","i64","absent"],["cause","string","zero"],];
-_namedRecords["DescribeResult"] = [["outcome","string","never"],["descriptors","list<KeyDescriptor>","never"],["refusal","OAImported0","absent"],];
+_namedRecords["ConfigObservationV2"] = [["outcome","string","never"],["cursor","string","never"],["snapshot","ReadResult","absent"],["problem","KeyProblem","absent"],["corruptOffset","i64","zero"],["corruptSource","ConfigSource","absent"],["refusal","OAImported0","absent"],["ageMs","i64","absent"],["cause","string","zero"],["changed","list<string>","zero"],];
+_namedRecords["DescribeResult"] = [["outcome","string","never"],["descriptors","list<KeyDescriptor>","never"],["refusal","OAImported0","absent"],["mechanism","string","absent"],];
 function _namedCheck(kind, value, depth = 0, limit = DEPTH_LIMIT) {
   if (depth > limit) throw new Refusal("depth_exceeded", 0);
   let valid = false;

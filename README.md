@@ -10,23 +10,33 @@ on this computer keep jobs, content and logs.
 names the location (machine, user or process) that set it, and edits are
 revisioned, so two editors cannot overwrite each other unseen.
 
-This layer's schema holds five runtime settings: `nas_store`, `store`,
-`log_sink`, `log_service` and the closed `off` feature map. It never carries
-an application's own settings or secrets; an application keeps its own
-settings in its own files.
+## Example
+
+```go
+config, err := facade.Discover().ResolveConfigReader(ctx, facade.Requirements{})
+if err != nil {
+	panic(err)
+}
+snapshot, err := config.ReadContext(ctx, configclient.RunOverrides{})
+if err != nil {
+	panic(err)
+}
+fmt.Println(snapshot.Store, snapshot.Origins.Store.Rung)
+```
+
+The full program and the Python, C++, Rust and JavaScript clients are in [Application clients](#application-clients).
+
+The `@1` schema holds five runtime settings: `nas_store`, `store`,
+`log_sink`, `log_service` and the closed `off` feature map. The `@2` services
+read and edit the typed key catalogue in [keys.json](keys.json). An
+application keeps its own settings and secrets in its own files
+([CFG-X1](CONTRACT.md)).
 
 A location is one of the three ranked sources a setting can come from:
-machine, user or process (the environment), nearer location winning. Read
-the settings that tell this computer where OA services keep jobs, content
-and logs, and show which location answered each value, or `default` when
-none did.
-
-Applications resolve the reader through the facade. Operator software resolves
-the editor to replace the complete user location conditionally. Observers long-poll
-the latest effective snapshot and rebuild after a typed `gap`. Run overrides are
-explicit caller input. The service alone reads machine and user files.
-
-The example is in [Application clients](#application-clients).
+machine, user or process (the environment), nearer location winning. Each
+value names the location that answered it, or `default` when none did. Run
+overrides are explicit caller input. The service alone reads machine and user
+files.
 
 ## Service contracts
 
@@ -39,11 +49,16 @@ in [config.thrift](config.thrift) and normatively described in
 | `ConfigReader` | `abstraction.config/reader@1` | `Read(overrides)` returns a `Snapshot`: the five values, per-key provenance and a stamp |
 | `ConfigEditor` | `abstraction.config/editor@1` | `ReadUser()` and `ReplaceUser(revision, values)` read and revision-check the user location only |
 | `ConfigObserver` | `abstraction.config/observer@1` | `Observe(overrides, cursor, wait_ms)` long-polls the latest snapshot |
+| `ConfigReaderV2` | `abstraction.config/reader@2` | `Read(names)` and `Describe()` over the typed key catalogue |
+| `ConfigEditorV2` | `abstraction.config/editor@2` | `ReadUser()` and `ReplaceUser(revision, changes)` apply one atomic batch of typed changes |
+| `ConfigObserverV2` | `abstraction.config/observer@2` | `Observe(cursor, wait_ms)` and `ObserveKeys(names, cursor, wait_ms)` long-poll typed entries |
 
 `ReplaceUser` returns `applied`, `conflict`, `forbidden` or `unavailable`.
 `conflict` writes nothing and returns the current snapshot; reread and decide
 again. `forbidden` reports an evaluated edit-policy refusal; `unavailable`
-reports that no decision could be obtained and the caller may retry. The
+reports that no decision could be obtained and the caller may retry. A trusted
+machine value of a lockable `@2` key wins over user and process values
+([typed settings](CONTRACT.md#typed-settings-reader2-editor2-observer2)). The
 installed runtime asks the rights service for `abstraction.config/user.replace`
 on `abstraction.config/editor@1` before a replacement reaches storage. Every
 value is diagnostic settings data; a path in provenance names a file and grants
@@ -53,8 +68,10 @@ no authority to open it.
 
 Use the resolved clients through [the facade](https://github.com/openabstractions/abstraction-facade).
 Go, Python and Rust (the facade's `rust-config` crate, `ConfigMachine`)
-resolve all three services; C++ resolves the reader and the editor and has
-no typed observer. JavaScript resolves through the facade's
+resolve all three `@1` services; C++ resolves the `@1` reader and editor.
+The Go, Python and C++ facades resolve the `@2` services
+(`ResolveConfigReaderV2`, `resolve_config_reader_v2` and the editor and
+observer beside them). JavaScript resolves through the facade's
 `Machine.resolveService` and calls the generated `ConfigReaderClient`,
 `ConfigEditorClient` and `ConfigObserverClient` on the binding.
 
@@ -65,16 +82,17 @@ import (
 	"context"
 	"fmt"
 
+	configclient "github.com/openabstractions/abstraction-config/go/client"
 	facade "github.com/openabstractions/abstraction-facade/go"
 )
 
 func main() {
 	ctx := context.Background()
-	config, err := facade.Discover().ResolveConfig(ctx, facade.Requirements{})
+	config, err := facade.Discover().ResolveConfigReader(ctx, facade.Requirements{})
 	if err != nil {
 		panic(err)
 	}
-	snapshot, err := config.ReadContext(ctx)
+	snapshot, err := config.ReadContext(ctx, configclient.RunOverrides{})
 	if err != nil {
 		panic(err)
 	}
@@ -88,15 +106,15 @@ from abstraction.facade.client import Machine
 from abstraction.config import RunOverrides
 
 machine = Machine(timeout=2)
-reader = machine.resolve_config(scope=Scope.LOCAL)
+reader = machine.resolve_config_reader(scope=Scope.LOCAL)
 snapshot = reader.read(RunOverrides())
 print(snapshot.store, snapshot.origins.store.rung)
 ```
 
 ```cpp
 #include <abstraction/facade/client.hpp>
-auto config = abstraction::facade::discover().resolve_config();
-auto value = config.read();
+auto config = abstraction::facade::discover().resolve_config_reader();
+auto value = config.read({});
 ```
 
 The Go client lives in `go/client`. See [Python setup](py/README.md) and
@@ -140,25 +158,16 @@ func main() {
 }
 ```
 
-## Legacy local provider (deprecated)
+## Provider package
 
-`go/config.go` retains the embedded file-reading provider used by the Go
-service. Its deprecated Go entrypoints remain until the config Go module's
-next major version. Python applications use the generated service client in
-`py/`; the former handwritten Python provider was removed from current 0.8
-source and distribution. Historical versions remain in Git.
-
-| deprecated name | applications use | a deliberate provider adopter calls |
-| --- | --- | --- |
-| Go `Load`, `LegacyLoad` | `facade.Discover().ResolveConfig` | `config.LoadWithOverrides(values)` |
-| Go `JobStore`, `LegacyJobStore` | the resolved job service and its receipts | nothing: the legacy job store has no locator since 0.2.0 |
-| Go `Watch`, `WatchQuiet`, `LegacyWatchQuiet` | a resolved config reader's snapshot observation | `config.WatchInvalidations`, then reread |
-
-`LoadWithOverrides` reads the machine file, then the user file, then the
-supplied overrides, each overriding the last field by field. A file that
-cannot be read or parsed is skipped, with one line on stderr saying which
+`go/config.go` is the embedded file-reading provider the Go service uses.
+Applications use the resolved clients above.
+`config.LoadWithOverrides(values)` reads the machine file, then the user file,
+then the supplied overrides, each overriding the last field by field. A file
+that cannot be read or parsed is skipped, with one line on stderr saying which
 ([CFG-T2](CONTRACT.md)). `config.Save(path, c)` and `config.Edit(path, change)`
 write through a temporary file and an atomic rename.
+`config.WatchInvalidations()` reports file changes; the caller then rereads.
 
 ```go
 package main
@@ -212,8 +221,7 @@ on Windows, `~/Library/Application Support/openabstractions` on macOS and
 `$XDG_DATA_HOME/openabstractions` (default `~/.local/share`) on Linux. The
 runtime keeps `runtime-v1` there. `LegacyJobStore()` is `job-store` under
 it, the file job store's location when neither `store` nor
-`ABSTRACTION_STORE` names one. No default resolves to a folder in the home folder
-root such as `~/.abstraction`.
+`ABSTRACTION_STORE` names one.
 
 `LoadWithOverrides` never reads this process's environment: a service passes
 the run overrides its caller supplied.
@@ -225,7 +233,7 @@ the run overrides its caller supplied.
   explicit alias. [Releases, newest first](https://github.com/openabstractions/abstraction-config/tags);
   pin the exact tag you tested against, or `@main` for the tree as it stands.
 - **Python.** [Install, import and call the generated service client](py/README.md)
-  from `abstraction-config-protocol`; the Go service owns the settings.
+  from `abstraction-config`; the Go service owns the settings.
 - **C++.** [Generated interface and service client](cpp/README.md), using the
   shared IPC runtime and the Go service.
 - **Rust, JavaScript.** Generated wire types, codecs and service clients
@@ -243,8 +251,9 @@ openabstractions serve config --endpoint <endpoint>
 
 One process per user, serving only the account it runs as: it checks the
 kernel-bound caller's account against its own before reading the provider.
-`ABSTRACTION_CONFIG_ENDPOINT` overrides the endpoint for clients and host; the
-default is the shared `config-v1` endpoint convention. The default `openabstractions serve runtime` also registers
+`ABSTRACTION_CONFIG_ENDPOINT` overrides the host's endpoint; the default is the
+shared `config-v1` endpoint convention. Clients take the endpoint the facade
+resolves or one their caller supplies. The default `openabstractions serve runtime` also registers
 settings alongside logging and jobs (see
 [abstraction-facade](https://github.com/openabstractions/abstraction-facade)).
 
@@ -254,21 +263,15 @@ The locations, provenance and machine-file trust rules are stated in
 [CONTRACT.md](CONTRACT.md), each rule tagged and accounted for in
 [testdata/scenarios/rules.tsv](testdata/scenarios/rules.tsv). `go/corpus_test.go`
 replays the scenarios under [testdata/scenarios](testdata/scenarios) and compares
-its transcript against the recorded `.expected` file byte for byte. Python
-uses the generated service binding to this Go implementation. That corpus is internal to this module, not yet cited by the
-parent project's cross-repository conformance suite
-(`conformance/capabilities.list`, `conformance/contracts.list`).
+its transcript against the recorded `.expected` file byte for byte. The parent
+project's cross-repository conformance suite does not cite that corpus yet.
 
-- A key the schema does not name is ignored today, not refused
-  ([CFG-S1](CONTRACT.md)); refusal is stated and unbuilt.
-- No retention key exists yet; when the five land, a machine value locks
-  out the user location ([CFG-R4](CONTRACT.md#not-built), next major,
-  [HISTORY.md](HISTORY.md)); nothing exercises the lock today.
+- An `@1` key the schema does not name is ignored, with refusal stated and
+  unbuilt ([CFG-S1](CONTRACT.md)).
 - The editor bounds a persisted user record to 256 KiB; oversized storage
   returns `storage_unavailable` and writes nothing.
-- Generated clients provide the wire interface; the Python artifact is
-  vocabulary and transport injection only, with no separate Python config
-  host — the service host is Go.
+- The service host is Go. The Python, C++, Rust and JavaScript packages are
+  generated clients.
 - Every published transcript was produced on Windows or Linux. macOS
   source carries kqueue observation and the XPC edit proof; no macOS
   transcript is recorded.
@@ -295,11 +298,6 @@ protocol package. C++17 for the generated client.
 No dependency outside the standard library and this project's own packages.
 Tested on Windows and Linux; no macOS transcript is recorded.
 
-## Contract rules
-
-The rule that the schema never carries an application's own settings or
-secrets is [CFG-X1](CONTRACT.md).
-
 ## Licence
 
 Apache-2.0. See [LICENSE](LICENSE).
@@ -314,7 +312,7 @@ This reference records compiled receiving support; RIGHTS.json names the compila
 
 | Action | Resource profile | Owning operations | First-use targets | Compiled receiver |
 |---|---|---|---|---|
-| `abstraction.config/key.read` | `abstraction.rights/legacy-exact-string@1` | `abstraction.config/reader@2#Read`, `abstraction.config/observer@2#Observe` | `none` | served in compiled context |
+| `abstraction.config/key.read` | `abstraction.rights/legacy-exact-string@1` | `abstraction.config/reader@2#Read`, `abstraction.config/observer@2#Observe`, `abstraction.config/observer@2#ObserveKeys` | `none` | served in compiled context |
 | `abstraction.config/user.replace` | `abstraction.rights/legacy-exact-string@1` | `abstraction.config/editor@1#ReplaceUser`, `abstraction.config/editor@2#ReplaceUser` | `none` | served in compiled context |
 
 <!-- END GENERATED PERMISSION DEFINITIONS -->

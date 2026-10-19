@@ -17,17 +17,11 @@ type Editor struct {
 	initErr   error
 }
 
-func NewEditor(endpoint string) *Editor {
-	c := NewEditorWithTransport(listen.FrameClient{Endpoint: endpoint})
-	if endpoint == "" {
-		c.initErr = emptyEndpointError()
-	}
-	return c
-}
-
-// NewEditorWithTransport retains the caller's endpoint, server trust and waiting limits.
+// NewEditorWithTransport retains the caller's endpoint, server trust and waiting
+// limits. A transport that names no timeout waits the runtime's default call
+// budget.
 func NewEditorWithTransport(transport listen.FrameClient) *Editor {
-	c := &Editor{transport: transport.WithDefaults(DefaultTimeout, 1<<20)}
+	c := &Editor{transport: transport.WithDefaults(listen.DefaultFrameTimeout, 1<<20)}
 	if transport.Endpoint == "" && transport.Dialer == nil {
 		c.initErr = emptyEndpointError()
 	}

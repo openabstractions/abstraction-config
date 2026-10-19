@@ -5,6 +5,7 @@ package client
 import (
 	wire "github.com/openabstractions/abstraction-config/go/abstraction/config"
 	contract1 "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	contract2 "github.com/openabstractions/abstraction-rights/go/abstraction/rights/refusal"
 )
 
 type ConfigObservationOutcome = wire.ConfigObservationOutcome
@@ -108,6 +109,7 @@ const ServiceErrorCodeUnknownVersion = wire.ServiceErrorCodeUnknownVersion
 const ServiceErrorCodeUnknownService = wire.ServiceErrorCodeUnknownService
 const ServiceErrorCodeUnknownMethod = wire.ServiceErrorCodeUnknownMethod
 const ServiceErrorCodeWrongMode = wire.ServiceErrorCodeWrongMode
+const ServiceErrorCodeInternal = wire.ServiceErrorCodeInternal
 const ServiceErrorCodeStorageUnavailable = wire.ServiceErrorCodeStorageUnavailable
 const ServiceErrorCodeCallerUnavailable = wire.ServiceErrorCodeCallerUnavailable
 const ServiceErrorCodeIdentityRequired = wire.ServiceErrorCodeIdentityRequired
@@ -144,33 +146,33 @@ const ValueKindUnlimited = wire.ValueKindUnlimited
 func ValueKindValues() []ValueKind                 { return wire.ValueKindValues() }
 func ParseValueKind(word string) (ValueKind, bool) { return wire.ParseValueKind(word) }
 
-type RefusalAsk = contract1.RefusalAsk
+type RefusalDetail = contract1.RefusalDetail
+type RefusalAsk = contract2.RefusalAsk
 
-const RefusalAskAvailable = contract1.RefusalAskAvailable
-const RefusalAskNone = contract1.RefusalAskNone
+const RefusalAskAvailable = contract2.RefusalAskAvailable
+const RefusalAskNone = contract2.RefusalAskNone
 
-func RefusalAskValues() []RefusalAsk                 { return contract1.RefusalAskValues() }
-func ParseRefusalAsk(word string) (RefusalAsk, bool) { return contract1.ParseRefusalAsk(word) }
+func RefusalAskValues() []RefusalAsk                 { return contract2.RefusalAskValues() }
+func ParseRefusalAsk(word string) (RefusalAsk, bool) { return contract2.ParseRefusalAsk(word) }
 
-type RefusalDecision = contract1.RefusalDecision
+type RefusalDecision = contract2.RefusalDecision
 
-const RefusalDecisionDenied = contract1.RefusalDecisionDenied
-const RefusalDecisionNotGranted = contract1.RefusalDecisionNotGranted
-const RefusalDecisionPersonOnly = contract1.RefusalDecisionPersonOnly
+const RefusalDecisionDenied = contract2.RefusalDecisionDenied
+const RefusalDecisionNotGranted = contract2.RefusalDecisionNotGranted
+const RefusalDecisionPersonOnly = contract2.RefusalDecisionPersonOnly
 
-func RefusalDecisionValues() []RefusalDecision { return contract1.RefusalDecisionValues() }
+func RefusalDecisionValues() []RefusalDecision { return contract2.RefusalDecisionValues() }
 func ParseRefusalDecision(word string) (RefusalDecision, bool) {
-	return contract1.ParseRefusalDecision(word)
+	return contract2.ParseRefusalDecision(word)
 }
 
-type RefusalDetail = contract1.RefusalDetail
-type RefusalSource = contract1.RefusalSource
+type RefusalSource = contract2.RefusalSource
 
-const RefusalSourceRights = contract1.RefusalSourceRights
-const RefusalSourceCredentials = contract1.RefusalSourceCredentials
-const RefusalSourceLicense = contract1.RefusalSourceLicense
-const RefusalSourceTerms = contract1.RefusalSourceTerms
-const RefusalSourceIdentity = contract1.RefusalSourceIdentity
-const RefusalSourceOS = contract1.RefusalSourceOS
+const RefusalSourceRights = contract2.RefusalSourceRights
+const RefusalSourceCredentials = contract2.RefusalSourceCredentials
+const RefusalSourceLicense = contract2.RefusalSourceLicense
+const RefusalSourceTerms = contract2.RefusalSourceTerms
+const RefusalSourceIdentity = contract2.RefusalSourceIdentity
+const RefusalSourceOS = contract2.RefusalSourceOS
 
-func RefusalSourceValues() []RefusalSource { return contract1.RefusalSourceValues() }
+func RefusalSourceValues() []RefusalSource { return contract2.RefusalSourceValues() }

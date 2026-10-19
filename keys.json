@@ -94,6 +94,40 @@
     "allows_unlimited": false
   },
   {
+    "key": "storage_app_budget",
+    "kind": "bytes",
+    "description": "Limit the space each app's stored content uses.",
+    "group": "storage",
+    "apply": "live",
+    "lockable": true,
+    "lowest_location": "machine",
+    "default": {
+      "kind": "unlimited"
+    },
+    "range": {
+      "min": 1,
+      "max": 9223372036854775807
+    },
+    "presets": [
+      {
+        "kind": "bytes",
+        "bytes": 1073741824
+      },
+      {
+        "kind": "bytes",
+        "bytes": 4294967296
+      },
+      {
+        "kind": "bytes",
+        "bytes": 17179869184
+      },
+      {
+        "kind": "unlimited"
+      }
+    ],
+    "allows_unlimited": true
+  },
+  {
     "key": "logs_max_use",
     "kind": "bytes",
     "description": "Keep logs up to this size.",
@@ -284,6 +318,17 @@
     "allows_unlimited": false
   },
   {
+    "key": "prompt_cache_clear",
+    "kind": "text",
+    "description": "A new value clears saved prompt data.",
+    "group": "models",
+    "apply": "live",
+    "lockable": false,
+    "lowest_location": "machine",
+    "presets": [],
+    "allows_unlimited": false
+  },
+  {
     "key": "model_context",
     "kind": "text_map",
     "description": "Context each conversation gets, for each local model.",
@@ -301,6 +346,18 @@
     "group": "downloads",
     "apply": "restart",
     "lockable": false,
+    "lowest_location": "machine",
+    "presets": [],
+    "deprecated": "Ignored since 0.9.0. The download archive folder is the network folder downloads use.",
+    "allows_unlimited": false
+  },
+  {
+    "key": "download.archive_folder",
+    "kind": "text",
+    "description": "Folder of the download archive, which downloads check first and keep a copy in.",
+    "group": "downloads",
+    "apply": "live",
+    "lockable": true,
     "lowest_location": "machine",
     "presets": [],
     "allows_unlimited": false

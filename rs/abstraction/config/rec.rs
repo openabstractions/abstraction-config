@@ -640,6 +640,16 @@ impl ::std::cmp::PartialEq<&str> for ObservationOutcomeV2 {
     }
 }
 
+/// Names of the open vocabulary Mechanism. A reader keeps a name it has never heard
+/// of, so fields carry `String` and a match needs an arm for the rest.
+pub mod mechanism {
+    pub const NATIVE: &str = "native";
+    pub const POLLED: &str = "polled";
+    pub const NONE: &str = "none";
+    /// Every name this definition declares, in declaration order.
+    pub const ALL: [&str; 3] = [NATIVE, POLLED, NONE];
+}
+
 /// Names of the open vocabulary ServiceErrorCode. A reader keeps a name it has never heard
 /// of, so fields carry `String` and a match needs an arm for the rest.
 pub mod service_error_code {
@@ -649,13 +659,14 @@ pub mod service_error_code {
     pub const UNKNOWN_SERVICE: &str = "unknown_service";
     pub const UNKNOWN_METHOD: &str = "unknown_method";
     pub const WRONG_MODE: &str = "wrong_mode";
+    pub const INTERNAL: &str = "internal";
     pub const STORAGE_UNAVAILABLE: &str = "storage_unavailable";
     pub const CALLER_UNAVAILABLE: &str = "caller_unavailable";
     pub const IDENTITY_REQUIRED: &str = "identity_required";
     pub const WRONG_USER: &str = "wrong_user";
     pub const INVALID_REVISION: &str = "invalid_revision";
     /// Every name this definition declares, in declaration order.
-    pub const ALL: [&str; 11] = [HANDLER_ERROR, INVALID_RESULT, UNKNOWN_VERSION, UNKNOWN_SERVICE, UNKNOWN_METHOD, WRONG_MODE, STORAGE_UNAVAILABLE, CALLER_UNAVAILABLE, IDENTITY_REQUIRED, WRONG_USER, INVALID_REVISION];
+    pub const ALL: [&str; 12] = [HANDLER_ERROR, INVALID_RESULT, UNKNOWN_VERSION, UNKNOWN_SERVICE, UNKNOWN_METHOD, WRONG_MODE, INTERNAL, STORAGE_UNAVAILABLE, CALLER_UNAVAILABLE, IDENTITY_REQUIRED, WRONG_USER, INVALID_REVISION];
 }
 
 pub const READER_ERROR_CODES: [&str; 4] = ["storage_unavailable", "caller_unavailable", "identity_required", "wrong_user"];
@@ -918,7 +929,10 @@ pub struct UserReplaceResultV2 {
 /// One latest effective snapshot. Values, lock state and restart-pending state
 /// invalidate the revision. No process overrides cross the wire or bind this
 /// cursor. Restart gives gap. Unchanged carries the original cursor and no
-/// snapshot.
+/// snapshot. On changed, changed lists the keys whose entry or refusal differs
+/// from the snapshot the supplied cursor names. It is absent when no cursor was
+/// supplied or the service no longer holds its snapshot, and the reader then
+/// treats every key as changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfigObservationV2 {
     pub outcome: ObservationOutcomeV2,
@@ -930,15 +944,19 @@ pub struct ConfigObservationV2 {
     pub refusal: ::std::option::Option<OAImported0>,
     pub age_ms: ::std::option::Option<i64>,
     pub cause: ::std::string::String,
+    pub changed: ::std::vec::Vec<::std::string::String>,
 }
 
 /// read carries the complete bounded catalogue; every refusal carries an empty
-/// list. CFG-S3 declares the bounded-catalogue paging divergence.
+/// list. CFG-S3 declares the bounded-catalogue paging divergence. mechanism
+/// names how observer@2 learns of change. It is none when the provider has no
+/// change source, and absent while its source is not running.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DescribeResult {
     pub outcome: ReadOutcome,
     pub descriptors: ::std::vec::Vec<KeyDescriptor>,
     pub refusal: ::std::option::Option<OAImported0>,
+    pub mechanism: ::std::option::Option<::std::string::String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -989,11 +1007,19 @@ struct OAConfigObserverV2ObserveArguments {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OAConfigObserverV2ObserveKeysArguments {
+    names: ::std::vec::Vec<::std::string::String>,
+    cursor: ::std::string::String,
+    wait_ms: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct OAServiceFrame {
     version: i32,
     service: ::std::string::String,
     method: ::std::string::String,
     arguments: Raw,
+    timeout_ms: ::std::option::Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1053,6 +1079,11 @@ struct OAConfigEditorV2ReplaceUserResult {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct OAConfigObserverV2ObserveResult {
+    value: ConfigObservationV2,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OAConfigObserverV2ObserveKeysResult {
     value: ConfigObservationV2,
 }
 
@@ -2025,6 +2056,15 @@ fn enc_config_observation_v2(out: &mut ::std::vec::Vec<u8>, v: &ConfigObservatio
     let n = v.cause.len();
     if n > 512 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
     if v.cause.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.changed.len();
+    if n > 64 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    for oa_element in v.changed.iter() {
+    let n = oa_element.len();
+    if !(1..=64).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    }
+    for oa_element in v.changed.iter() {
+    if !oa_element.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'.' || c == b'-') { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    }
     out.push(b'{');
     out.push(b'\n');
     pad(out, depth + 1);
@@ -2102,6 +2142,15 @@ fn enc_config_observation_v2(out: &mut ::std::vec::Vec<u8>, v: &ConfigObservatio
         esc(out, &v.cause);
     }
     encoded_counter.check(out, 262144);
+    if !v.changed.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "changed");
+        out.extend_from_slice(b": ");
+        strs(out, &v.changed, depth + 1);
+    }
+    encoded_counter.check(out, 262144);
     out.push(b'\n');
     pad(out, depth);
     out.push(b'}');
@@ -2133,6 +2182,15 @@ fn enc_describe_result(out: &mut ::std::vec::Vec<u8>, v: &DescribeResult, depth:
         esc(out, "refusal");
         out.extend_from_slice(b": ");
         enc_oa_imported0(out, value, depth + 1);
+    }
+    encoded_counter.check(out, 262144);
+    if let Some(value) = &v.mechanism {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "mechanism");
+        out.extend_from_slice(b": ");
+        esc(out, value);
     }
     encoded_counter.check(out, 262144);
     out.push(b'\n');
@@ -2276,6 +2334,43 @@ fn enc_oa_config_observer_v2_observe_arguments(out: &mut ::std::vec::Vec<u8>, v:
     out.push(b'}');
 }
 
+fn enc_oa_config_observer_v2_observe_keys_arguments(out: &mut ::std::vec::Vec<u8>, v: &OAConfigObserverV2ObserveKeysArguments, depth: i32) {
+    let n = v.names.len();
+    if !(1..=64).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    for oa_element in v.names.iter() {
+    let n = oa_element.len();
+    if !(1..=64).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    }
+    for oa_element in v.names.iter() {
+    if !oa_element.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'.' || c == b'-') { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    }
+    let n = v.cursor.len();
+    if n > 512 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.cursor.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if !(0..=30000).contains(&v.wait_ms) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "names");
+    out.extend_from_slice(b": ");
+    strs(out, &v.names, depth + 1);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "cursor");
+    out.extend_from_slice(b": ");
+    esc(out, &v.cursor);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "wait_ms");
+    out.extend_from_slice(b": ");
+    num(out, v.wait_ms);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
 fn enc_oa_service_frame(out: &mut ::std::vec::Vec<u8>, v: &OAServiceFrame, depth: i32) {
     out.push(b'{');
     out.push(b'\n');
@@ -2301,6 +2396,14 @@ fn enc_oa_service_frame(out: &mut ::std::vec::Vec<u8>, v: &OAServiceFrame, depth
     esc(out, "arguments");
     out.extend_from_slice(b": ");
     out.extend_from_slice(&v.arguments);
+    if let Some(value) = &v.timeout_ms {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "timeout_ms");
+        out.extend_from_slice(b": ");
+        num(out, *value);
+    }
     out.push(b'\n');
     pad(out, depth);
     out.push(b'}');
@@ -4818,6 +4921,7 @@ fn decode_config_observation_v2(r: &mut Reader) -> ::std::result::Result<ConfigO
     let mut field_refusal: ::std::option::Option<OAImported0> = None;
     let mut field_age_ms: ::std::option::Option<i64> = None;
     let mut field_cause: ::std::string::String = ::std::default::Default::default();
+    let mut field_changed: ::std::vec::Vec<::std::string::String> = ::std::default::Default::default();
     let mut seen: u32 = 0;
     r.skip_ws();
     if r.at() != b'}' {
@@ -4897,6 +5001,13 @@ fn decode_config_observation_v2(r: &mut Reader) -> ::std::result::Result<ConfigO
                     seen |= 256;
                     field_cause = r.string()?;
                 }
+                "changed" => {
+                    if seen & 512 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 512;
+                    field_changed = r.str_list()?;
+                }
                 _ => {
                     r.skip_value()?;
                 }
@@ -4926,6 +5037,15 @@ fn decode_config_observation_v2(r: &mut Reader) -> ::std::result::Result<ConfigO
     let n = field_cause.len();
     if n > 512 { return r.refuse("bad_value"); }
     if field_cause.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = field_changed.len();
+    if n > 64 { return r.refuse("bad_value"); }
+    for oa_element in field_changed.iter() {
+    let n = oa_element.len();
+    if !(1..=64).contains(&n) { return r.refuse("bad_value"); }
+    }
+    for oa_element in field_changed.iter() {
+    if !oa_element.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'.' || c == b'-') { return r.refuse("bad_value"); }
+    }
     let Some(field_outcome) = field_outcome.as_deref().and_then(ObservationOutcomeV2::from_wire) else {
         return r.refuse("bad_enum");
     };
@@ -4939,6 +5059,7 @@ fn decode_config_observation_v2(r: &mut Reader) -> ::std::result::Result<ConfigO
         refusal: field_refusal,
         age_ms: field_age_ms,
         cause: field_cause,
+        changed: field_changed,
     })
 }
 
@@ -4952,6 +5073,7 @@ fn decode_describe_result(r: &mut Reader) -> ::std::result::Result<DescribeResul
     let mut field_outcome: ::std::option::Option<::std::string::String> = None;
     let mut field_descriptors: ::std::vec::Vec<KeyDescriptor> = ::std::default::Default::default();
     let mut field_refusal: ::std::option::Option<OAImported0> = None;
+    let mut field_mechanism: ::std::option::Option<::std::string::String> = None;
     let mut seen: u32 = 0;
     r.skip_ws();
     if r.at() != b'}' {
@@ -4989,6 +5111,13 @@ fn decode_describe_result(r: &mut Reader) -> ::std::result::Result<DescribeResul
                     seen |= 4;
                     field_refusal = Some(decode_oa_imported0(r)?);
                 }
+                "mechanism" => {
+                    if seen & 8 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 8;
+                    field_mechanism = Some(r.string()?);
+                }
                 _ => {
                     r.skip_value()?;
                 }
@@ -5017,6 +5146,7 @@ fn decode_describe_result(r: &mut Reader) -> ::std::result::Result<DescribeResul
         outcome: field_outcome,
         descriptors: field_descriptors,
         refusal: field_refusal,
+        mechanism: field_mechanism,
     })
 }
 
@@ -5485,6 +5615,91 @@ fn decode_oa_config_observer_v2_observe_arguments(r: &mut Reader) -> ::std::resu
     })
 }
 
+fn decode_oa_config_observer_v2_observe_keys_arguments(r: &mut Reader) -> ::std::result::Result<OAConfigObserverV2ObserveKeysArguments, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_names: ::std::vec::Vec<::std::string::String> = ::std::default::Default::default();
+    let mut field_cursor: ::std::string::String = ::std::default::Default::default();
+    let mut field_wait_ms: i64 = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "names" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_names = r.str_list()?;
+                }
+                "cursor" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_cursor = r.string()?;
+                }
+                "wait_ms" => {
+                    if seen & 4 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 4;
+                    field_wait_ms = r.integer(i64::MIN, i64::MAX)?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 7 != 7 {
+        return r.refuse("missing_field");
+    }
+    let n = field_names.len();
+    if !(1..=64).contains(&n) { return r.refuse("bad_value"); }
+    for oa_element in field_names.iter() {
+    let n = oa_element.len();
+    if !(1..=64).contains(&n) { return r.refuse("bad_value"); }
+    }
+    for oa_element in field_names.iter() {
+    if !oa_element.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'.' || c == b'-') { return r.refuse("bad_value"); }
+    }
+    let n = field_cursor.len();
+    if n > 512 { return r.refuse("bad_value"); }
+    if field_cursor.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    if !(0..=30000).contains(&field_wait_ms) { return r.refuse("bad_value"); }
+    Ok(OAConfigObserverV2ObserveKeysArguments {
+        names: field_names,
+        cursor: field_cursor,
+        wait_ms: field_wait_ms,
+    })
+}
+
 fn decode_oa_service_frame(r: &mut Reader) -> ::std::result::Result<OAServiceFrame, Refusal> {
     if r.at() != b'{' {
         return r.refuse("wrong_type");
@@ -5495,6 +5710,7 @@ fn decode_oa_service_frame(r: &mut Reader) -> ::std::result::Result<OAServiceFra
     let mut field_service: ::std::string::String = ::std::default::Default::default();
     let mut field_method: ::std::string::String = ::std::default::Default::default();
     let mut field_arguments: Raw = ::std::default::Default::default();
+    let mut field_timeout_ms: ::std::option::Option<i64> = None;
     let mut seen: u32 = 0;
     r.skip_ws();
     if r.at() != b'}' {
@@ -5539,6 +5755,13 @@ fn decode_oa_service_frame(r: &mut Reader) -> ::std::result::Result<OAServiceFra
                     seen |= 8;
                     field_arguments = r.raw_value()?;
                 }
+                "timeout_ms" => {
+                    if seen & 16 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 16;
+                    field_timeout_ms = Some(r.integer(i64::MIN, i64::MAX)?);
+                }
                 _ => {
                     return r.refuse("unknown_field");
                 }
@@ -5563,6 +5786,7 @@ fn decode_oa_service_frame(r: &mut Reader) -> ::std::result::Result<OAServiceFra
         service: field_service,
         method: field_method,
         arguments: field_arguments,
+        timeout_ms: field_timeout_ms,
     })
 }
 
@@ -6226,6 +6450,63 @@ fn decode_oa_config_observer_v2_observe_result(r: &mut Reader) -> ::std::result:
     })
 }
 
+fn decode_oa_config_observer_v2_observe_keys_result(r: &mut Reader) -> ::std::result::Result<OAConfigObserverV2ObserveKeysResult, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_value: ::std::option::Option<ConfigObservationV2> = None;
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "value" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_value = Some(decode_config_observation_v2(r)?);
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let Some(field_value) = field_value else {
+        return r.refuse("missing_field");
+    };
+    Ok(OAConfigObserverV2ObserveKeysResult {
+        value: field_value,
+    })
+}
+
 pub fn decode(data: &[u8]) -> ::std::result::Result<Snapshot, Refusal> {
     let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
     r.skip_ws();
@@ -6794,6 +7075,24 @@ fn service_check_oa_config_observer_v2_observe_arguments(v: &OAConfigObserverV2O
     Ok(())
 }
 
+fn service_check_oa_config_observer_v2_observe_keys_arguments(v: &OAConfigObserverV2ObserveKeysArguments) -> ::std::result::Result<(), Refusal> {
+    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };
+    let n = v.names.len();
+    if !(1..=64).contains(&n) { return r.refuse("bad_value"); }
+    for oa_element in v.names.iter() {
+    let n = oa_element.len();
+    if !(1..=64).contains(&n) { return r.refuse("bad_value"); }
+    }
+    for oa_element in v.names.iter() {
+    if !oa_element.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'.' || c == b'-') { return r.refuse("bad_value"); }
+    }
+    let n = v.cursor.len();
+    if n > 512 { return r.refuse("bad_value"); }
+    if v.cursor.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    if !(0..=30000).contains(&v.wait_ms) { return r.refuse("bad_value"); }
+    Ok(())
+}
+
 fn service_check_oa_service_frame(_v: &OAServiceFrame) -> ::std::result::Result<(), Refusal> {
     Ok(())
 }
@@ -6835,6 +7134,19 @@ fn service_encode<T>(value: &T, check: fn(&T) -> ::std::result::Result<(), Refus
     Ok(data)
 }
 
+fn service_exchange_timed<T: FrameTransport>(transport: &T, mut request: OAServiceFrame) -> ::std::result::Result<::std::vec::Vec<u8>, CallError<T::Error>> {
+    let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
+    request.timeout_ms = Some(0);
+    let timed = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
+    // The closed, depth-zero envelope writes timeout_ms last. Anchor the
+    // split after the arguments, which can contain opaque JSON.
+    let prefix = timed.strip_suffix(b"\"timeout_ms\": 0\n}").ok_or_else(|| {
+        CallError::Refusal(Refusal { word: "malformed", offset: timed.len() })
+    })?;
+    let value = prefix.len() + b"\"timeout_ms\": ".len();
+    transport.exchange_frame_timed(&frame, &timed[..value], &timed[value + 1..]).map_err(CallError::Transport)
+}
+
 /// Per-user configuration read service. Caller identity is checked
 /// independently of overrides.
 pub trait ConfigReader {
@@ -6863,9 +7175,8 @@ impl<T: FrameTransport> ConfigReader for ConfigReaderClient<T> {
     fn read(&self, overrides: RunOverrides) -> ::std::result::Result<Snapshot, Self::Error> {
         let args = OAConfigReaderReadArguments { overrides };
         let arguments = service_encode(&args, service_check_oa_config_reader_read_arguments, enc_oa_config_reader_read_arguments, decode_oa_config_reader_read_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.config/reader@1".into(), method: "Read".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.config/reader@1".into(), method: "Read".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -6925,9 +7236,8 @@ impl<T: FrameTransport> ConfigEditor for ConfigEditorClient<T> {
     fn read_user(&self) -> ::std::result::Result<UserSnapshot, Self::Error> {
         let args = OAConfigEditorReadUserArguments {};
         let arguments = service_encode(&args, service_check_oa_config_editor_read_user_arguments, enc_oa_config_editor_read_user_arguments, decode_oa_config_editor_read_user_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.config/editor@1".into(), method: "ReadUser".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.config/editor@1".into(), method: "ReadUser".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -6949,9 +7259,8 @@ impl<T: FrameTransport> ConfigEditor for ConfigEditorClient<T> {
     fn replace_user(&self, expected_revision: ::std::string::String, values: UserSettings) -> ::std::result::Result<UserReplaceResult, Self::Error> {
         let args = OAConfigEditorReplaceUserArguments { expected_revision, values };
         let arguments = service_encode(&args, service_check_oa_config_editor_replace_user_arguments, enc_oa_config_editor_replace_user_arguments, decode_oa_config_editor_replace_user_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.config/editor@1".into(), method: "ReplaceUser".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.config/editor@1".into(), method: "ReplaceUser".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -7006,9 +7315,8 @@ impl<T: FrameTransport> ConfigObserver for ConfigObserverClient<T> {
     fn observe(&self, overrides: RunOverrides, cursor: ::std::string::String, wait_ms: i64) -> ::std::result::Result<ConfigObservation, Self::Error> {
         let args = OAConfigObserverObserveArguments { overrides, cursor, wait_ms };
         let arguments = service_encode(&args, service_check_oa_config_observer_observe_arguments, enc_oa_config_observer_observe_arguments, decode_oa_config_observer_observe_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.config/observer@1".into(), method: "Observe".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.config/observer@1".into(), method: "Observe".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -7078,9 +7386,8 @@ impl<T: FrameTransport> ConfigReaderV2 for ConfigReaderV2Client<T> {
     fn read(&self, names: ::std::vec::Vec<::std::string::String>) -> ::std::result::Result<ReadResult, Self::Error> {
         let args = OAConfigReaderV2ReadArguments { names };
         let arguments = service_encode(&args, service_check_oa_config_reader_v2_read_arguments, enc_oa_config_reader_v2_read_arguments, decode_oa_config_reader_v2_read_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.config/reader@2".into(), method: "Read".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.config/reader@2".into(), method: "Read".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -7103,9 +7410,8 @@ impl<T: FrameTransport> ConfigReaderV2 for ConfigReaderV2Client<T> {
     fn describe(&self) -> ::std::result::Result<DescribeResult, Self::Error> {
         let args = OAConfigReaderV2DescribeArguments {};
         let arguments = service_encode(&args, service_check_oa_config_reader_v2_describe_arguments, enc_oa_config_reader_v2_describe_arguments, decode_oa_config_reader_v2_describe_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.config/reader@2".into(), method: "Describe".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.config/reader@2".into(), method: "Describe".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -7158,9 +7464,8 @@ impl<T: FrameTransport> ConfigEditorV2 for ConfigEditorV2Client<T> {
     fn read_user(&self) -> ::std::result::Result<UserReadResultV2, Self::Error> {
         let args = OAConfigEditorV2ReadUserArguments {};
         let arguments = service_encode(&args, service_check_oa_config_editor_v2_read_user_arguments, enc_oa_config_editor_v2_read_user_arguments, decode_oa_config_editor_v2_read_user_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.config/editor@2".into(), method: "ReadUser".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.config/editor@2".into(), method: "ReadUser".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -7183,9 +7488,8 @@ impl<T: FrameTransport> ConfigEditorV2 for ConfigEditorV2Client<T> {
     fn replace_user(&self, expected_revision: ::std::string::String, changes: ::std::vec::Vec<Change>) -> ::std::result::Result<UserReplaceResultV2, Self::Error> {
         let args = OAConfigEditorV2ReplaceUserArguments { expected_revision, changes };
         let arguments = service_encode(&args, service_check_oa_config_editor_v2_replace_user_arguments, enc_oa_config_editor_v2_replace_user_arguments, decode_oa_config_editor_v2_replace_user_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.config/editor@2".into(), method: "ReplaceUser".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.config/editor@2".into(), method: "ReplaceUser".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -7216,6 +7520,15 @@ pub trait ConfigObserverV2 {
     /// cursor at most 512 bytes. Cancellation ends the wait only. Observation
     /// remains caller-authorized and keeps no process override binding.
     fn observe(&self, cursor: ::std::string::String, wait_ms: i64) -> ::std::result::Result<ConfigObservationV2, Self::Error>;
+    /// Observe the named keys alone. It answers when a named key's effective
+    /// value, lock or pending state changes, or when wait_ms passes; a change
+    /// to another key does not wake it. The snapshot holds the named keys alone
+    /// and changed is a subset of names. Unchanged carries the current revision
+    /// cursor, so the next call does not replay changes to other keys. The
+    /// cursor is Observe's revision cursor, and each method accepts the
+    /// other's. A runtime without this method answers unknown_method; the
+    /// caller then uses Observe and filters on changed.
+    fn observe_keys(&self, names: ::std::vec::Vec<::std::string::String>, cursor: ::std::string::String, wait_ms: i64) -> ::std::result::Result<ConfigObservationV2, Self::Error>;
 }
 
 pub struct ConfigObserverV2Client<T> {
@@ -7237,9 +7550,8 @@ impl<T: FrameTransport> ConfigObserverV2 for ConfigObserverV2Client<T> {
     fn observe(&self, cursor: ::std::string::String, wait_ms: i64) -> ::std::result::Result<ConfigObservationV2, Self::Error> {
         let args = OAConfigObserverV2ObserveArguments { cursor, wait_ms };
         let arguments = service_encode(&args, service_check_oa_config_observer_v2_observe_arguments, enc_oa_config_observer_v2_observe_arguments, decode_oa_config_observer_v2_observe_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.config/observer@2".into(), method: "Observe".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.config/observer@2".into(), method: "Observe".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -7257,6 +7569,29 @@ impl<T: FrameTransport> ConfigObserverV2 for ConfigObserverV2Client<T> {
         let result = service_decode(&reply.payload, decode_oa_config_observer_v2_observe_result).map_err(CallError::Refusal)?;
         Ok(result.value)
     }
+
+    fn observe_keys(&self, names: ::std::vec::Vec<::std::string::String>, cursor: ::std::string::String, wait_ms: i64) -> ::std::result::Result<ConfigObservationV2, Self::Error> {
+        let args = OAConfigObserverV2ObserveKeysArguments { names, cursor, wait_ms };
+        let arguments = service_encode(&args, service_check_oa_config_observer_v2_observe_keys_arguments, enc_oa_config_observer_v2_observe_keys_arguments, decode_oa_config_observer_v2_observe_keys_arguments).map_err(CallError::Refusal)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.config/observer@2".into(), method: "ObserveKeys".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
+        let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
+        if reply.version != 1 {
+            return Err(CallError::Dispatch("unknown_version"));
+        }
+        if reply.service != "abstraction.config/observer@2" || reply.method != "ObserveKeys" {
+            return Err(CallError::Dispatch("mismatched_response"));
+        }
+        if !reply.ok {
+            let error = service_decode(&reply.payload, decode_oa_service_error).map_err(CallError::Refusal)?;
+            if error.code.is_empty() {
+                return Err(CallError::Dispatch("invalid_error"));
+            }
+            return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));
+        }
+        let result = service_decode(&reply.payload, decode_oa_config_observer_v2_observe_keys_result).map_err(CallError::Refusal)?;
+        Ok(result.value)
+    }
 }
 
 impl<T: FrameTransport> ConfigObserverV2Client<T> {
@@ -7272,7 +7607,20 @@ impl<T: FrameTransport> ConfigObserverV2Client<T> {
     }
 }
 
-pub const CONFIG_CATALOGUE_JSON: &str = "[{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep cached objects up to this size.\",\"group\":\"storage\",\"key\":\"cache_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"},{\"bytes\":68719476736,\"kind\":\"bytes\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854775807,\"min\":0}},{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep cached objects for this long.\",\"group\":\"storage\",\"key\":\"cache_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":604800000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"},{\"duration_ms\":7776000000,\"kind\":\"duration\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854,\"min\":0}},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"duration_ms\":864000000,\"kind\":\"duration\"},\"description\":\"Keep temporary objects for this long.\",\"group\":\"storage\",\"key\":\"tmp_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":86400000,\"kind\":\"duration\"},{\"duration_ms\":864000000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"}],\"range\":{\"max\":9223372036854,\"min\":1}},{\"allows_unlimited\":true,\"apply\":\"live\",\"default_description\":\"10% of the drive, at most 4 GB\",\"description\":\"Keep logs up to this size.\",\"group\":\"storage\",\"key\":\"logs_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":1073741824,\"kind\":\"bytes\"},{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854775807,\"min\":0}},{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep logs for this long.\",\"group\":\"storage\",\"key\":\"logs_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":604800000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"},{\"duration_ms\":7776000000,\"kind\":\"duration\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854,\"min\":0}},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"boolean\":true,\"kind\":\"boolean\"},\"description\":\"Start a closed agent to answer a question.\",\"group\":\"messages\",\"key\":\"messages_start_questions\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"kind\":\"boolean\"},\"description\":\"Start a closed agent for a note.\",\"group\":\"messages\",\"key\":\"messages_start_notes\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"choices\":[\"1\",\"2\",\"4\"],\"default\":{\"choice\":\"1\",\"kind\":\"choice\"},\"description\":\"Limit each agent to this many starts each hour.\",\"group\":\"messages\",\"key\":\"messages_start_per_hour\",\"kind\":\"choice\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"choice\":\"1\",\"kind\":\"choice\"},{\"choice\":\"2\",\"kind\":\"choice\"},{\"choice\":\"4\",\"kind\":\"choice\"}]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"kind\":\"boolean\"},\"description\":\"Open the agent's app when it cannot start for a message.\",\"group\":\"messages\",\"key\":\"messages_start_open_app\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"boolean\":true,\"kind\":\"boolean\"},\"description\":\"Keep saved prompt data for faster replies.\",\"group\":\"models\",\"key\":\"prompt_cache_persist\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"bytes\":4294967296,\"kind\":\"bytes\"},\"description\":\"Keep saved prompt data up to this size.\",\"group\":\"models\",\"key\":\"prompt_cache_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":2147483648,\"kind\":\"bytes\"},{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":8589934592,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"}],\"range\":{\"max\":9223372036854775807,\"min\":1}},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"Context each conversation gets, for each local model.\",\"group\":\"models\",\"key\":\"model_context\",\"kind\":\"text_map\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"restart\",\"description\":\"Network job store address.\",\"group\":\"downloads\",\"key\":\"nas_store\",\"kind\":\"text\",\"lockable\":false,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"Download delegates that are switched off, with their reasons.\",\"group\":\"downloads\",\"key\":\"disabled_download_delegates\",\"kind\":\"text_map\",\"lockable\":false,\"lowest_location\":\"machine\",\"presets\":[]}]";
+impl<T: FrameTransport> ConfigObserverV2Client<T> {
+    pub fn observe_keys_pages(&self, names: ::std::vec::Vec<::std::string::String>, cursor: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<ConfigObservationV2,CallError<T::Error>>> + '_ {
+        let mut cursor=cursor; let mut _observe_invalid=!(0..=30000).contains(&wait_ms); let mut _observe_closed=false;
+        ::std::iter::from_fn(move || {
+            if _observe_closed {return None;}
+            if _observe_invalid {_observe_invalid=false;_observe_closed=true;return Some(Err(CallError::Dispatch("invalid_request")));}
+            let _observe_result=self.observe_keys(names.clone(),cursor.clone(),wait_ms);
+            if let Ok(ref _observe_page)=_observe_result {cursor=_observe_page.cursor.clone();}
+            Some(_observe_result)
+        })
+    }
+}
+
+pub const CONFIG_CATALOGUE_JSON: &str = "[{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep cached objects up to this size.\",\"group\":\"storage\",\"key\":\"cache_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"},{\"bytes\":68719476736,\"kind\":\"bytes\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854775807,\"min\":0}},{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep cached objects for this long.\",\"group\":\"storage\",\"key\":\"cache_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":604800000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"},{\"duration_ms\":7776000000,\"kind\":\"duration\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854,\"min\":0}},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"duration_ms\":864000000,\"kind\":\"duration\"},\"description\":\"Keep temporary objects for this long.\",\"group\":\"storage\",\"key\":\"tmp_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":86400000,\"kind\":\"duration\"},{\"duration_ms\":864000000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"}],\"range\":{\"max\":9223372036854,\"min\":1}},{\"allows_unlimited\":true,\"apply\":\"live\",\"default\":{\"kind\":\"unlimited\"},\"description\":\"Limit the space each app's stored content uses.\",\"group\":\"storage\",\"key\":\"storage_app_budget\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":1073741824,\"kind\":\"bytes\"},{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854775807,\"min\":1}},{\"allows_unlimited\":true,\"apply\":\"live\",\"default_description\":\"10% of the drive, at most 4 GB\",\"description\":\"Keep logs up to this size.\",\"group\":\"storage\",\"key\":\"logs_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":1073741824,\"kind\":\"bytes\"},{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854775807,\"min\":0}},{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep logs for this long.\",\"group\":\"storage\",\"key\":\"logs_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":604800000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"},{\"duration_ms\":7776000000,\"kind\":\"duration\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854,\"min\":0}},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"boolean\":true,\"kind\":\"boolean\"},\"description\":\"Start a closed agent to answer a question.\",\"group\":\"messages\",\"key\":\"messages_start_questions\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"kind\":\"boolean\"},\"description\":\"Start a closed agent for a note.\",\"group\":\"messages\",\"key\":\"messages_start_notes\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"choices\":[\"1\",\"2\",\"4\"],\"default\":{\"choice\":\"1\",\"kind\":\"choice\"},\"description\":\"Limit each agent to this many starts each hour.\",\"group\":\"messages\",\"key\":\"messages_start_per_hour\",\"kind\":\"choice\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"choice\":\"1\",\"kind\":\"choice\"},{\"choice\":\"2\",\"kind\":\"choice\"},{\"choice\":\"4\",\"kind\":\"choice\"}]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"kind\":\"boolean\"},\"description\":\"Open the agent's app when it cannot start for a message.\",\"group\":\"messages\",\"key\":\"messages_start_open_app\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"boolean\":true,\"kind\":\"boolean\"},\"description\":\"Keep saved prompt data for faster replies.\",\"group\":\"models\",\"key\":\"prompt_cache_persist\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"bytes\":4294967296,\"kind\":\"bytes\"},\"description\":\"Keep saved prompt data up to this size.\",\"group\":\"models\",\"key\":\"prompt_cache_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":2147483648,\"kind\":\"bytes\"},{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":8589934592,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"}],\"range\":{\"max\":9223372036854775807,\"min\":1}},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"A new value clears saved prompt data.\",\"group\":\"models\",\"key\":\"prompt_cache_clear\",\"kind\":\"text\",\"lockable\":false,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"Context each conversation gets, for each local model.\",\"group\":\"models\",\"key\":\"model_context\",\"kind\":\"text_map\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"restart\",\"deprecated\":\"Ignored since 0.9.0. The download archive folder is the network folder downloads use.\",\"description\":\"Network job store address.\",\"group\":\"downloads\",\"key\":\"nas_store\",\"kind\":\"text\",\"lockable\":false,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"Folder of the download archive, which downloads check first and keep a copy in.\",\"group\":\"downloads\",\"key\":\"download.archive_folder\",\"kind\":\"text\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"Download delegates that are switched off, with their reasons.\",\"group\":\"downloads\",\"key\":\"disabled_download_delegates\",\"kind\":\"text_map\",\"lockable\":false,\"lowest_location\":\"machine\",\"presets\":[]}]";
 
 pub fn validate_config_value(v: &Value) -> ::std::result::Result<(),Refusal> { if !((v.kind.as_str() == "unlimited" || v.kind.as_str() == "boolean" || v.kind.as_str() == "integer" || v.kind.as_str() == "bytes" || v.kind.as_str() == "duration" || v.kind.as_str() == "text" || v.kind.as_str() == "choice" || v.kind.as_str() == "text_list" || v.kind.as_str() == "text_map") && (v.kind.as_str() == "boolean" || !v.boolean) && (v.kind.as_str() == "integer" || v.integer == 0) && (v.kind.as_str() == "bytes" || v.bytes == 0) && (v.kind.as_str() == "duration" || v.duration_ms == 0) && (v.kind.as_str() == "text" || v.text.is_empty()) && (v.kind.as_str() == "choice" || v.choice.is_empty()) && (v.kind.as_str() == "text_list" || v.text_list.is_empty()) && (v.kind.as_str() == "text_map" || v.text_map.is_empty())) { return Err(Refusal{word:"bad_value",offset:0}); }
 let r=Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };

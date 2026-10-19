@@ -26,10 +26,7 @@ one example that runs. That page cites rules by their ids and defines none.
 
 The conventions every OA contract carries are stated once in [CONVENTIONS.md](https://github.com/openabstractions/abstractions/blob/main/idl/CONVENTIONS.md); a rule here that applies one cites its `CONV-` id.
 
-The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD",
-"SHOULD NOT", "RECOMMENDED", "MAY" and "OPTIONAL" in this page are to be
-interpreted as described in RFC 2119 and RFC 8174, when, and only when, they
-appear in all capitals, as shown here.
+Key words follow idl/CONVENTIONS.md.
 
 A rule id such as `CFG-R1` is declared once, in bold brackets before its
 title, at the head of the rule it names; tests and refusals cite it the same
@@ -47,10 +44,6 @@ records and what was measured or tested, linked from here and linking back.
 | A | admission — declared actions and request authority |
 | E | error and outcome — the outcome words a call can return |
 | X | extension — what may be added to the schema |
-
-| Prose | Wire (until its own release) |
-| --- | --- |
-| location, values `machine`, `user`, `process` | `Origin.rung`, values `machine`, `user`, `environment`; the `RunOverrides` struct (`reader@2`, `editor@2`, in the 0.8.0 plan's W2-03 window; `research/vocabulary/RENAME-PLAN.md` N14) |
 
 [testdata/scenarios/rules.tsv](testdata/scenarios/rules.tsv) is the
 accounting for the legacy file provider's rules: every tag with the
@@ -88,7 +81,8 @@ can detect this: an absent location answers nothing, so nothing tells
 
 There is no application location, and that is settled rather than pending:
 per-application policy is the `rights` module's record, not a setting,
-because a setting is inherited by the process it would constrain.
+because a setting is inherited by the process it would constrain. An
+application's own settings (CFG-S2) live in the user and machine locations.
 
 ## Writing and editing
 
@@ -171,10 +165,10 @@ these outcomes MUST refuse to decode them.
 **[CFG-W12] Waiting never grants a retry by itself.** An expired or
 cancelled wait MUST NOT grant a write retry; the caller MUST reread and
 reconcile an uncertain replacement before a new edit. The Go reader,
-editor and observer MUST wait `client.DefaultTimeout`, two seconds, per
-call unless the transport or the call's context sets another limit. An
-observation call MUST wait its `wait_ms` plus `client.ObserveMargin`, five
-seconds, whenever the transport's limit is shorter
+editor and observer MUST wait the runtime's default call budget
+(`ipc_default_call_budget_ms`, five seconds) per call unless the transport
+or the call's context sets another limit. An observation call MUST wait its
+`wait_ms` plus that budget whenever the transport's limit is shorter
 (`TestObserveCallLimitCoversItsWait`). An
 edit policy decision MUST answer within that wait: the installed runtime
 bounds it to 500 ms and MUST answer `unavailable` past it.
@@ -241,25 +235,31 @@ answer is wrong.
 **[CFG-S1] Unknown fields cannot erase future settings.** The deprecated
 projection MUST ignore unnamed user-record fields when reading and preserve
 them when replacing its five fields. Typed edits MUST refuse an unknown
-catalogue key. A parseable known stored value of the wrong kind or outside
+key. A parseable known stored value of the wrong kind or outside
 its bounds MUST resolve to its default with `ignored` and `invalid_value`.
 Other valid keys continue to resolve. An unparseable record is `corrupt`
 with the zero-based first failing byte offset; outcome qualifies offset zero.
 Unknown stored members have bounded display diagnostics: at most sixteen
 sanitized name excerpts and offsets, with a count of omitted diagnostics.
-Excerpts are never keys or selectors. Untouched unknown member bytes MUST be
+Excerpts are never keys or selectors. A kept application's declared key
+(CFG-S2) is a known member. Untouched unknown member bytes MUST be
 spliced into the same CAS edit; whole-file layout need not be preserved.
 The wire schema lives in `config.thrift`; its key catalogue lives in the
 single sibling `keys.json`, validated against `KeyDescriptor` when bindings
 are generated.
 
-The unpublished @2 catalogue retires `prompt_cache_max_retention` and
-`prompt_cache_off_for` before 0.8.0 publication (owner 2026-11-05 D2;
-coordinator 664/669). They are unknown keys, and any stored member bytes remain
+The @2 catalogue retires `prompt_cache_max_retention` and
+`prompt_cache_off_for` (owner 2026-11-05 D2). They are unknown keys, and any stored member bytes remain
 preserved under CFG-S2's ordinary unknown-member rule. `prompt_cache_persist`
-and `prompt_cache_max_use` remain catalogue entries for the accepted future
-conversation-memory design; 0.8.0 has no consumer and offers neither control.
-The existing engine-profile RAM cache and its fixed defaults are unchanged.
+and `prompt_cache_max_use` are the Faster replies settings (ruling 14 of
+2026-11-24). The installed model host is their designated reader, as it is of
+`model_context`, and applies them live: persist off removes every persisted
+prompt envelope and keeps none, and the size bounds the persisted store. The
+Panel offers a toggle and a size chooser. `prompt_cache_clear` is Clear
+(batch-2 ruling of 2026-12-05, item 3): the Panel writes a fresh token, and
+on each new token the model host removes every persisted envelope and its
+RAM tier; engine slots drop at the engine's next unload. In 0.9.0 Clear
+covers the whole account.
 
 `model_context` maps a local model family to the person's per-conversation
 context in decimal tokens; an absent family is Automatic (architect decision D,
@@ -269,6 +269,15 @@ unloads a loaded model of a changed family once no request uses it. The runtime
 reads it for the inventory's per-conversation context. modelhostd logs a
 refused read.
 
+`download.archive_folder` is the download archive's folder, a text path
+(architect ruling 2026-11-23, B3; download.thrift `archive_folder_setting`).
+The Panel's Download archive row writes it; the runtime reads it through its
+own config service, and the archive refuses a device path or a drive's root
+as its folder. `nas_store`, the retired job-folder NAS backend's address,
+stays in `config.thrift` and in the catalogue with its `deprecated` reason;
+the runtime ignores it with one log line per start, and it leaves at
+config's next major version.
+
 **[CFG-X1] Values carry no secret; delivery to a provider is a grant.** A
 runtime-designated provider reads only its exact registered keys under
 `abstraction.config/key.read`. Native receiving-peer and registration evidence
@@ -277,6 +286,15 @@ Absent native designation MUST refuse. Ordinary application read gating is
 deferred; settings never contain credentials or permission decisions.
 A key read never raises a question; a read without a rule is refused.
 A remote or paired peer's key read keeps the ordinary decision path.
+
+An application's own key (CFG-S2) carries no secret and no permission
+decision. The person writes it through `editor@2` `ReplaceUser`. An operator
+program reads it under an exact `key.read` installation rule, which the
+runtime writes the first time an operator's read names the key. A rule the
+person revoked is never written again. Every other caller reads
+`not_granted` with identity detail, the app's own program included. The
+app's own reads are pending (see "Not built"). No application writes
+settings.
 
 ## Provenance
 
@@ -333,13 +351,13 @@ applying the proposed one; `applied` MUST carry the written snapshot.
 | --- | --- | --- |
 | persisted editor record | at most 256 KiB | CFG-W15 |
 | config wire frame | at most 1 MiB (shared) | CFG-W15 |
-| Go client per-call wait | 2 seconds (`client.DefaultTimeout`) | CFG-W12 |
-| Go observation call wait | `wait_ms` + 5 seconds (`client.ObserveMargin`) | CFG-W12 |
+| Go client per-call wait | 5 seconds (`ipc_default_call_budget_ms`) | CFG-W12 |
+| Go observation call wait | `wait_ms` + 5 seconds (`ipc_default_call_budget_ms`) | CFG-W12 |
 | edit policy decision | at most 500 ms | CFG-W12 |
 
 ## Typed settings (`reader@2`, `editor@2`, `observer@2`)
 
-**[CFG-R4] Trusted machine locks.** A catalogue `lockable` key set in the
+**[CFG-R4] Trusted machine locks.** A `lockable` key set in the
 existing administrator-trusted machine file MUST win over user and process
 values. An unset machine value falls through. An untrusted machine file
 confers no lock. Provenance names `machine`, `locked`, its diagnostic path
@@ -362,6 +380,23 @@ the whole batch, retains machine locks and never inserts an omitted key.
 default, lockability and live/restart apply mode. `logs_max_use` has a runtime
 default supplied by logging's existing drive policy; its description is
 "10% of the drive, at most 4 GB".
+
+An application declares its own settings in its signed Panel manifest
+(ruling 2026-11-27 panel-declarations, rulings 0 and 1). Each key is
+spelled `<application>.<setting>`. The runtime maps each declaration onto a
+`KeyDescriptor` with the app's name as `group`, apply `live`, lowest
+location `user`, no unlimited value, no presets and the declared default.
+The service knows a key when the catalogue holds it or a kept, enabled,
+verified registration declares it. `Read(names)`, `ObserveKeys` and
+`ReplaceUser` accept such a key. They validate its value against the
+declaration: kind, bounds, choices and default. A machine lock applies to a
+`lockable` app key (CFG-R4). `Describe`, `Read` with no names, `ReadUser`'s
+entries and `Observe` serve the catalogue alone, and CFG-S3's bound holds.
+`Read(names)` lists app keys after the catalogue's entries, in key order.
+The user record stores an app key like a catalogue key. The user revision
+covers the whole record. After the app's removal its key is unknown, and
+CFG-S1 keeps its stored bytes. A catalogue key equal to an app key is the
+catalogue's, and the runtime writes one log line.
 
 Ignored document fields are reported only to callers admitted for every
 catalogue key. A key-scoped reader's revision excludes those diagnostics.
@@ -387,7 +422,9 @@ The observer uses the existing native invalidation source and bounded wait
 gate. A lock or pending-state change changes the effective revision. A restart
 key differing from the consumer's actually admitted startup snapshot is
 `pending`; neither process overrides nor caller-supplied claims enter its
-cursor. There is no periodic polling, revision-history store or restore API.
+cursor. The observer has no periodic polling, revision-history store or
+restore API. The invalidation source polls a configuration folder on a remote
+or FUSE filesystem every second (WATCH-S2).
 The lazy NAS executor publishes its admitted value after successful share
 preparation. That publication invalidates the same native observation gate.
 The cursor also binds a corrupt or unavailable effective read. Repeating that
@@ -431,6 +468,56 @@ at most 64 current visibility snapshots in memory. Eviction yields no retained
 snapshot and absent age. Failure of native notification returns `failed` with
 cause `notification_source_failed`; the consumer ends its observation.
 
+**[CFG-W17] Describe names the observer's mechanism.** `DescribeResult.mechanism`
+MUST say how `observer@2` learns of change (CFG-W1, WATCH-S1): `native` when
+the platform notifies on the user file's folder, `polled` when that folder is
+on a remote or FUSE filesystem and is read every second (WATCH-S2), and `none`
+when the provider has no change source. It is absent while a configured source
+is not running. A reader keeps a word it does not know and shows it.
+Held by `TestTypedObserverNamesItsMechanismAndChangedKeysOnALocalFolder` and,
+through a `\\localhost` administrative share,
+`TestTypedObserverNamesPolledAndChangedKeysOnAShare` in
+[`go/service/`](go/service/).
+
+**[CFG-W18] A changed observation names its keys.** A `changed` observation
+MUST list in `changed` the keys whose entry or per-key refusal differs from the
+snapshot its supplied cursor named, sorted. The service keeps per-key digests
+for at most 64 recent snapshots. `changed` is absent for an empty cursor and for
+a cursor whose snapshot it no longer holds, and a reader then treats every key
+as changed. Held by the two CFG-W17 tests, which write the user file from
+outside the service while `Observe` waits.
+
+**[CFG-W19] ObserveKeys observes the named keys alone.** `observer@2`
+`ObserveKeys(names, cursor, wait_ms)` takes 1 to 64 keys and carries
+`Observe`'s traits (ruling 38, 2026-11-24).
+- It answers when a named key's effective value, lock or pending state
+  differs from the snapshot its cursor names, or when `wait_ms` passes. A
+  change to any other key MUST NOT wake it.
+- Its snapshot holds the named keys alone. A name that neither the catalogue
+  nor a kept application (CFG-S2) supplies reads as `unknown_key`. `changed` is a subset of `names`, and absent when
+  the cursor's snapshot is unknown.
+- At the wait's end it answers `unchanged` with the current cursor, so the
+  next call does not replay changes to other keys.
+- Its cursor is `Observe`'s revision cursor, and each method accepts the
+  other's. A named app key joins the catalogue in the snapshot its cursor
+  names. That cursor binds the set, and `Observe` reads it as `gap`. An app
+  key whose application leaves during the wait answers `gap`.
+- A runtime without the method answers `unknown_method`. The Go client's
+  `ObserveTypedKeysContext` then follows `Observe` and filters on `changed`.
+
+Held by `TestObserveKeysWakesOnlyForANamedKey` and
+`TestObserveKeysAndObserveShareOneCursor` on a real config host in
+[`go/service/`](go/service/), and by
+`TestObserveKeysFallsBackToObserveFilteredOnChanged` in
+[`go/client/`](go/client/).
+
+## A caller inside a box
+
+A caller inside an OA box (identity ID-O1) never edits the person's settings:
+`editor@1` `ReplaceUser` refuses it as `forbidden` and `editor@2` `ReplaceUser`
+as `not_permitted` with an identity refusal, whatever rule names its box or
+its app. A setting can name a location an OA program later opens (box
+admission ruling of 2026-11-23, §3). Test: `TestBoxedCallerCannotNameConfigLocations`.
 ## Divergences
 
 - **CFG-S3 / CONV-L1.** Describe returns the complete constant catalogue,
@@ -457,10 +544,11 @@ cause `notification_source_failed`; the consumer ends its observation.
   this runtime", until remote questions exist. A forwarded
   caller is the forwarding runtime's certificate subject; the agent behind
   it is an unverified label.
-
-
 - A typed `config-key@1` Rights resource profile remains pending.
-- `nas_store` remains provider settings pending the delegate/share design.
+- An application program's read of its own declared keys, under exact
+  `key.read` rules written at Keep from held-image proof, and its box's read
+  of the same keys (ruling 2026-11-27 panel-declarations, ruling 1). Both
+  read `not_granted` today.
 - Cache and prompt retention/application consumers require their owning runtime
   implementations; catalogue declarations alone do not activate them.
 - Remote provenance must omit local diagnostic paths when a remote form ships.

@@ -20,9 +20,6 @@ public:
   ConfigEditorClient<ipc::FrameTransport> client(transport);
   return client.replace_user(expected_revision,values);
  }
- Editor with_deadline(ipc::Deadline deadline) const {
-  auto scoped=*this;scoped.deadline_=deadline;return scoped;
- }
  Editor with_server_expectation(std::optional<ipc::ServerExpectation> server) const {auto copy=*this;copy.server_=std::move(server);return copy;}
  Editor with_cancellation(ipc::CancellationToken token) const {
   auto scoped=*this;scoped.cancellation_=std::move(token);return scoped;

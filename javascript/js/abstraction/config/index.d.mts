@@ -6,6 +6,7 @@ import type * as dependencyRights from "@openabstractions/rights";
 /** The frame transport a generated client calls: a facade binding or a connector's transport. */
 interface FrameTransport {
   exchangeFrame(frame: Uint8Array): Promise<Uint8Array>;
+  exchangeFrameTimed?(frame: Uint8Array, timedHead: Uint8Array, timedTail: Uint8Array): Promise<Uint8Array>;
   writeFrame(frame: Uint8Array): Promise<void>;
 }
 
@@ -61,7 +62,10 @@ export declare const ConfigObservationOutcome: Readonly<{ Snapshot: "snapshot"; 
 // One latest effective snapshot. Values, lock state and restart-pending state
 // invalidate the revision. No process overrides cross the wire or bind this
 // cursor. Restart gives gap. Unchanged carries the original cursor and no
-// snapshot.
+// snapshot. On changed, changed lists the keys whose entry or refusal differs
+// from the snapshot the supplied cursor names. It is absent when no cursor was
+// supplied or the service no longer holds its snapshot, and the reader then
+// treats every key as changed.
 export interface ConfigObservationV2 {
   outcome: ObservationOutcomeV2;
   cursor: string;
@@ -72,6 +76,7 @@ export interface ConfigObservationV2 {
   refusal: dependencyRights.RefusalDetail | null;
   ageMs: bigint | undefined;
   cause: string;
+  changed: string[];
 }
 
 /** Same-account latest-snapshot long-poll observation over a provider's explicit change notification source. */
@@ -90,6 +95,9 @@ export declare class ConfigObserverV2Client {
   /** Observe effective values and lock/pending state through the existing invalidation source. changed carries a fresh snapshot; unavailable may carry the last authorized good snapshot with age_ms, absent when none exists. failed ends observation with cause. wait_ms is 0..30000 and cursor at most 512 bytes. Cancellation ends the wait only. Observation remains caller-authorized and keeps no process override binding. */
   observe(cursor: string, waitMs: bigint): Promise<ConfigObservationV2>;
   observePages(cursor: string, waitMs: bigint): AsyncIterableIterator<ConfigObservationV2>;
+  /** Observe the named keys alone. It answers when a named key's effective value, lock or pending state changes, or when wait_ms passes; a change to another key does not wake it. The snapshot holds the named keys alone and changed is a subset of names. Unchanged carries the current revision cursor, so the next call does not replay changes to other keys. The cursor is Observe's revision cursor, and each method accepts the other's. A runtime without this method answers unknown_method; the caller then uses Observe and filters on changed. */
+  observeKeys(names: string[], cursor: string, waitMs: bigint): Promise<ConfigObservationV2>;
+  observeKeysPages(names: string[], cursor: string, waitMs: bigint): AsyncIterableIterator<ConfigObservationV2>;
 }
 
 export declare const ConfigObserverV2Service: Readonly<{ wireName: "abstraction.config/observer@2"; Client: typeof ConfigObserverV2Client }>;
@@ -120,11 +128,14 @@ export interface ConfigSource {
 }
 
 // read carries the complete bounded catalogue; every refusal carries an empty
-// list. CFG-S3 declares the bounded-catalogue paging divergence.
+// list. CFG-S3 declares the bounded-catalogue paging divergence. mechanism
+// names how observer@2 learns of change. It is none when the provider has no
+// change source, and absent while its source is not running.
 export interface DescribeResult {
   outcome: ReadOutcome;
   descriptors: KeyDescriptor[];
   refusal: dependencyRights.RefusalDetail | null;
+  mechanism: Mechanism | (string & {}) | null;
 }
 
 export declare class DispatchError extends Error {
@@ -238,6 +249,9 @@ export declare const KeyState: Readonly<{ Set: "set"; Default: "default"; Locked
 export type Location = (typeof Location)[keyof typeof Location];
 export declare const Location: Readonly<{ Machine: "machine"; User: "user"; Process: "process" }>;
 
+export type Mechanism = (typeof Mechanism)[keyof typeof Mechanism];
+export declare const Mechanism: Readonly<{ Native: "native"; Polled: "polled"; None: "none" }>;
+
 export type ObservationOutcomeV2 = (typeof ObservationOutcomeV2)[keyof typeof ObservationOutcomeV2];
 export declare const ObservationOutcomeV2: Readonly<{ Changed: "changed"; Unchanged: "unchanged"; Gap: "gap"; Unavailable: "unavailable"; Unsupported: "unsupported"; Invalid: "invalid"; NotPermitted: "not_permitted"; Corrupt: "corrupt"; Forbidden: "forbidden"; Failed: "failed" }>;
 
@@ -302,7 +316,7 @@ export declare class ServiceError extends Error {
 }
 
 export type ServiceErrorCode = (typeof ServiceErrorCode)[keyof typeof ServiceErrorCode];
-export declare const ServiceErrorCode: Readonly<{ HandlerError: "handler_error"; InvalidResult: "invalid_result"; UnknownVersion: "unknown_version"; UnknownService: "unknown_service"; UnknownMethod: "unknown_method"; WrongMode: "wrong_mode"; StorageUnavailable: "storage_unavailable"; CallerUnavailable: "caller_unavailable"; IdentityRequired: "identity_required"; WrongUser: "wrong_user"; InvalidRevision: "invalid_revision" }>;
+export declare const ServiceErrorCode: Readonly<{ HandlerError: "handler_error"; InvalidResult: "invalid_result"; UnknownVersion: "unknown_version"; UnknownService: "unknown_service"; UnknownMethod: "unknown_method"; WrongMode: "wrong_mode"; Internal: "internal"; StorageUnavailable: "storage_unavailable"; CallerUnavailable: "caller_unavailable"; IdentityRequired: "identity_required"; WrongUser: "wrong_user"; InvalidRevision: "invalid_revision" }>;
 
 // Existing provider values and provenance. Empty values mean absence. Stamp
 // follows values rather than provenance; paths are diagnostic configuration
@@ -404,7 +418,19 @@ export interface ValueRange {
   max: bigint;
 }
 
+export declare const configEditorContract: "abstraction.config/editor@1";
+
+export declare const configEditorV2Contract: "abstraction.config/editor@2";
+
 export declare function configKeyDescriptors(): KeyDescriptor[];
+
+export declare const configObserverContract: "abstraction.config/observer@1";
+
+export declare const configObserverV2Contract: "abstraction.config/observer@2";
+
+export declare const configReaderContract: "abstraction.config/reader@1";
+
+export declare const configReaderV2Contract: "abstraction.config/reader@2";
 
 export declare function decode(data: Uint8Array): Snapshot;
 
@@ -561,6 +587,18 @@ export declare function newValueRange(): ValueRange;
 export declare function overlayConfigProcess(entries: Entry[], changes: Change[]): Entry[];
 
 export declare const readerErrorCodes: readonly ["storage_unavailable", "caller_unavailable", "identity_required", "wrong_user"];
+
+export declare function resolveConfigEditor(machine: { resolveService(contract: string, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote"; waitMs?: number }): Promise<FrameTransport> }, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote" }): Promise<ConfigEditorClient>;
+
+export declare function resolveConfigEditorV2(machine: { resolveService(contract: string, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote"; waitMs?: number }): Promise<FrameTransport> }, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote" }): Promise<ConfigEditorV2Client>;
+
+export declare function resolveConfigObserver(machine: { resolveService(contract: string, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote"; waitMs?: number }): Promise<FrameTransport> }, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote" }): Promise<ConfigObserverClient>;
+
+export declare function resolveConfigObserverV2(machine: { resolveService(contract: string, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote"; waitMs?: number }): Promise<FrameTransport> }, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote" }): Promise<ConfigObserverV2Client>;
+
+export declare function resolveConfigReader(machine: { resolveService(contract: string, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote"; waitMs?: number }): Promise<FrameTransport> }, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote" }): Promise<ConfigReaderClient>;
+
+export declare function resolveConfigReaderV2(machine: { resolveService(contract: string, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote"; waitMs?: number }): Promise<FrameTransport> }, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote" }): Promise<ConfigReaderV2Client>;
 
 export declare const resourceActions: readonly ["abstraction.config/key.read", "abstraction.config/user.replace"];
 

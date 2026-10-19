@@ -19,7 +19,7 @@ import (
 )
 
 func TestContextMethodsRefuseExpiredWait(t *testing.T) {
-	c := New("invalid endpoint must not be opened")
+	c := NewWithTransport(listen.FrameClient{Endpoint: "invalid endpoint must not be opened"})
 	for _, expired := range []bool{false, true} {
 		ctx, cancel := context.WithCancel(context.Background())
 		want := error(context.Canceled)
@@ -32,7 +32,7 @@ func TestContextMethodsRefuseExpiredWait(t *testing.T) {
 		}
 		defer cancel()
 		t.Run("method0", func(t *testing.T) {
-			_, err := c.ReadContext(ctx)
+			_, err := c.ReadContext(ctx, RunOverrides{})
 			if !errors.Is(err, want) {
 				t.Fatalf("got %v want %v", err, want)
 			}
@@ -102,7 +102,7 @@ func TestContextCancellationDuringCallAndDefaultReuse(t *testing.T) {
 		}
 		served <- nil
 	}()
-	c := New(endpoint)
+	c := NewWithTransport(listen.FrameClient{Endpoint: endpoint})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	result := make(chan error, 1)
@@ -122,7 +122,7 @@ func TestContextCancellationDuringCallAndDefaultReuse(t *testing.T) {
 		t.Fatal("call ignored cancellation")
 	}
 	release <- struct{}{}
-	if _, err := c.ReadWithOverrides(RunOverrides{}); err != nil {
+	if _, err := c.Read(RunOverrides{}); err != nil {
 		t.Fatalf("default reuse: %v", err)
 	}
 	if err := <-served; err != nil {
@@ -197,7 +197,7 @@ func TestObserverPagesValidateResumeGapAndBreak(t *testing.T) {
 		}
 		served <- nil
 	}()
-	c := NewObserver(endpoint)
+	c := NewObserverWithTransport(listen.FrameClient{Endpoint: endpoint})
 	seq := c.ObservePagesContext(context.Background(), RunOverrides{}, "", 0)
 	count := 0
 	seq(func(page ConfigObservation, e error) bool {
@@ -234,7 +234,7 @@ func TestObserverPagesValidateResumeGapAndBreak(t *testing.T) {
 }
 
 func TestObserverPagesBoundsBeforeTransport(t *testing.T) {
-	c := NewObserver("must-not-open")
+	c := NewObserverWithTransport(listen.FrameClient{Endpoint: "must-not-open"})
 	dialed := false
 	c.transport.Dialer = func(context.Context, string) (net.Conn, error) {
 		dialed = true

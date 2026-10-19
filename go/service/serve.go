@@ -5,7 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/openabstractions/abstraction-config/go/client"
+	"github.com/openabstractions/abstraction-facade/go-core/bootstrap"
 	"io"
 	"os"
 	"os/signal"
@@ -20,6 +20,9 @@ Answers configuration reads and edits for this account through the service.
 
 Exit codes: 0 a clean stop, 1 startup failure, 2 usage error.
 `
+
+// envEndpoint overrides the standalone host's listen endpoint.
+const envEndpoint = "ABSTRACTION_CONFIG_ENDPOINT"
 
 func isHelp(arg string) bool { return arg == "--help" || arg == "-h" || arg == "help" }
 
@@ -42,7 +45,7 @@ func Serve(args []string) error {
 	// flag.PrintDefaults' own single-dash listing.
 	var usageErr error
 	flags.Usage = func() { _, usageErr = fmt.Fprint(flags.Output(), configUsage) }
-	endpoint := flags.String("endpoint", client.DefaultEndpoint(), "framed per-user config endpoint")
+	endpoint := flags.String("endpoint", os.Getenv(envEndpoint), "framed per-user config endpoint")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return usageErr
@@ -53,6 +56,17 @@ func Serve(args []string) error {
 		//unchecked: stderr is diagnostic only; ErrUsage below preserves the failed invocation
 		fmt.Fprint(os.Stderr, configUsage)
 		return fmt.Errorf("%w: config: unexpected arguments", ErrUsage)
+	}
+	if *endpoint == "" {
+		var explicit bool
+		flags.Visit(func(option *flag.Flag) { explicit = explicit || option.Name == "endpoint" })
+		if !explicit {
+			installed, err := bootstrap.InstalledEndpoint("config-v1")
+			if err != nil {
+				return fmt.Errorf("config: resolve installed endpoint: %w", err)
+			}
+			*endpoint = installed
+		}
 	}
 	host, err := Listen(*endpoint)
 	if err != nil {

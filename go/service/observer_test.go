@@ -41,11 +41,8 @@ func observerHost(t *testing.T, configure func(*Host)) (*Host, *client.Observer,
 			t.Error("config observer failed to drain")
 		}
 	})
-	c, e := client.NewObserver(ep).WithTimeout(35 * time.Second)
-	if e != nil {
-		t.Fatal(e)
-	}
-	return h, c, client.NewEditor(ep)
+	c := client.NewObserverWithTransport(listen.FrameClient{Endpoint: ep, Timeout: 35 * time.Second})
+	return h, c, client.NewEditorWithTransport(listen.FrameClient{Endpoint: ep})
 }
 func waitConfigObservers(t *testing.T, h *Host, n int) {
 	t.Helper()
@@ -309,12 +306,12 @@ func TestConfigObserverSelectedStoreRequiresItsOwnSource(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- h.Serve(context.Background()) }()
 	defer func() { h.Close(); <-done }()
-	c := client.NewObserver(endpoint)
+	c := client.NewObserverWithTransport(listen.FrameClient{Endpoint: endpoint})
 	first, e := c.ObserveContext(context.Background(), wire.RunOverrides{}, "", 0)
 	if e != nil || first.Snapshot == nil || first.Snapshot.Store != "" {
 		t.Fatal("wrong selected source", first, e)
 	}
-	editor := client.NewEditor(endpoint)
+	editor := client.NewEditorWithTransport(listen.FrameClient{Endpoint: endpoint})
 	u, e := editor.ReadUserContext(context.Background())
 	if e != nil {
 		t.Fatal(e)

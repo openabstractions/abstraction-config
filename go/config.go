@@ -287,8 +287,6 @@ func merge(base, over Config) Config {
 	return base
 }
 
-func applyEnv(c Config) Config { return applyEnvironment(c, os.Getenv) }
-
 func applyEnvironment(c Config, environment func(string) string) Config {
 	for _, key := range Keys {
 		p := c.text(key)
@@ -453,9 +451,4 @@ func sorted(m map[string]string) []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-func dirExists(p string) bool {
-	_, err := os.Stat(p)
-	return err == nil
 }

@@ -7,6 +7,10 @@ import "time"
 
 import "runtime/debug"
 
+import "log/slog"
+
+import "context"
+
 type Raw = string
 
 func escByte(out []byte, c byte) []byte {
@@ -1315,6 +1319,34 @@ func (v ObservationOutcomeV2) Known() bool {
 	return ok
 }
 
+// Mechanism is an open vocabulary: a reader keeps a word it has never heard, so
+// a value may be none of the constants below. Mechanism(word) and string(v)
+// convert between the raw word and the vocabulary.
+type Mechanism string
+
+const (
+	MechanismNative Mechanism = "native"
+	MechanismPolled Mechanism = "polled"
+	MechanismNone   Mechanism = "none"
+)
+
+// MechanismValues returns every member of Mechanism in declaration order, in a new slice.
+func MechanismValues() []Mechanism {
+	return []Mechanism{MechanismNative, MechanismPolled, MechanismNone}
+}
+
+// IsKnown reports whether v is a declared member of Mechanism.
+func (v Mechanism) IsKnown() bool { return v.Known() }
+
+// Known reports whether v is a member of Mechanism.
+func (v Mechanism) Known() bool {
+	switch v {
+	case MechanismNative, MechanismPolled, MechanismNone:
+		return true
+	}
+	return false
+}
+
 // ServiceErrorCode is an open vocabulary: a reader keeps a word it has never heard, so
 // a value may be none of the constants below. ServiceErrorCode(word) and string(v)
 // convert between the raw word and the vocabulary.
@@ -1327,6 +1359,7 @@ const (
 	ServiceErrorCodeUnknownService     ServiceErrorCode = "unknown_service"
 	ServiceErrorCodeUnknownMethod      ServiceErrorCode = "unknown_method"
 	ServiceErrorCodeWrongMode          ServiceErrorCode = "wrong_mode"
+	ServiceErrorCodeInternal           ServiceErrorCode = "internal"
 	ServiceErrorCodeStorageUnavailable ServiceErrorCode = "storage_unavailable"
 	ServiceErrorCodeCallerUnavailable  ServiceErrorCode = "caller_unavailable"
 	ServiceErrorCodeIdentityRequired   ServiceErrorCode = "identity_required"
@@ -1336,7 +1369,7 @@ const (
 
 // ServiceErrorCodeValues returns every member of ServiceErrorCode in declaration order, in a new slice.
 func ServiceErrorCodeValues() []ServiceErrorCode {
-	return []ServiceErrorCode{ServiceErrorCodeHandlerError, ServiceErrorCodeInvalidResult, ServiceErrorCodeUnknownVersion, ServiceErrorCodeUnknownService, ServiceErrorCodeUnknownMethod, ServiceErrorCodeWrongMode, ServiceErrorCodeStorageUnavailable, ServiceErrorCodeCallerUnavailable, ServiceErrorCodeIdentityRequired, ServiceErrorCodeWrongUser, ServiceErrorCodeInvalidRevision}
+	return []ServiceErrorCode{ServiceErrorCodeHandlerError, ServiceErrorCodeInvalidResult, ServiceErrorCodeUnknownVersion, ServiceErrorCodeUnknownService, ServiceErrorCodeUnknownMethod, ServiceErrorCodeWrongMode, ServiceErrorCodeInternal, ServiceErrorCodeStorageUnavailable, ServiceErrorCodeCallerUnavailable, ServiceErrorCodeIdentityRequired, ServiceErrorCodeWrongUser, ServiceErrorCodeInvalidRevision}
 }
 
 // IsKnown reports whether v is a declared member of ServiceErrorCode.
@@ -1345,7 +1378,7 @@ func (v ServiceErrorCode) IsKnown() bool { return v.Known() }
 // Known reports whether v is a member of ServiceErrorCode.
 func (v ServiceErrorCode) Known() bool {
 	switch v {
-	case ServiceErrorCodeHandlerError, ServiceErrorCodeInvalidResult, ServiceErrorCodeUnknownVersion, ServiceErrorCodeUnknownService, ServiceErrorCodeUnknownMethod, ServiceErrorCodeWrongMode, ServiceErrorCodeStorageUnavailable, ServiceErrorCodeCallerUnavailable, ServiceErrorCodeIdentityRequired, ServiceErrorCodeWrongUser, ServiceErrorCodeInvalidRevision:
+	case ServiceErrorCodeHandlerError, ServiceErrorCodeInvalidResult, ServiceErrorCodeUnknownVersion, ServiceErrorCodeUnknownService, ServiceErrorCodeUnknownMethod, ServiceErrorCodeWrongMode, ServiceErrorCodeInternal, ServiceErrorCodeStorageUnavailable, ServiceErrorCodeCallerUnavailable, ServiceErrorCodeIdentityRequired, ServiceErrorCodeWrongUser, ServiceErrorCodeInvalidRevision:
 		return true
 	}
 	return false
@@ -2169,7 +2202,10 @@ type UserReplaceResultV2 struct {
 // One latest effective snapshot. Values, lock state and restart-pending state
 // invalidate the revision. No process overrides cross the wire or bind this
 // cursor. Restart gives gap. Unchanged carries the original cursor and no
-// snapshot.
+// snapshot. On changed, changed lists the keys whose entry or refusal differs
+// from the snapshot the supplied cursor names. It is absent when no cursor was
+// supplied or the service no longer holds its snapshot, and the reader then
+// treats every key as changed.
 type ConfigObservationV2 struct {
 	Outcome       ObservationOutcomeV2
 	Cursor        string
@@ -2180,14 +2216,18 @@ type ConfigObservationV2 struct {
 	Refusal       *oaImported0
 	AgeMs         *int64
 	Cause         string
+	Changed       []string
 }
 
 // read carries the complete bounded catalogue; every refusal carries an empty
-// list. CFG-S3 declares the bounded-catalogue paging divergence.
+// list. CFG-S3 declares the bounded-catalogue paging divergence. mechanism
+// names how observer@2 learns of change. It is none when the provider has no
+// change source, and absent while its source is not running.
 type DescribeResult struct {
 	Outcome     ReadOutcome
 	Descriptors []KeyDescriptor
 	Refusal     *oaImported0
+	Mechanism   *Mechanism
 }
 
 // The one refusal record every OA service carries beside a refusing outcome
@@ -2303,11 +2343,19 @@ type oaConfigObserverV2ObserveArguments struct {
 	WaitMs int64
 }
 
+type oaConfigObserverV2ObserveKeysArguments struct {
+	Names  []string
+	Cursor string
+	WaitMs int64
+}
+
 type oaServiceFrame struct {
 	Version   int32
 	Service   string
 	Method    string
 	Arguments Raw
+	TimeoutMs *int64
+	Park      *bool
 }
 
 type oaServiceReply struct {
@@ -2356,6 +2404,10 @@ type oaConfigEditorV2ReplaceUserResult struct {
 }
 
 type oaConfigObserverV2ObserveResult struct {
+	Value ConfigObservationV2
+}
+
+type oaConfigObserverV2ObserveKeysResult struct {
 	Value ConfigObservationV2
 }
 
@@ -3528,6 +3580,21 @@ func encConfigObservationV2(out []byte, v *ConfigObservationV2, depth int) []byt
 			panic(&Refusal{Word: "bad_value", Offset: 0})
 		}
 	}
+	if n := len(v.Changed); n > 64 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, oaElement := range v.Changed {
+		if n := len(oaElement); n < 1 || n > 64 {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	for _, oaElement := range v.Changed {
+		for i := 0; i < len(oaElement); i++ {
+			if c := oaElement[i]; !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '.' || c == '-') {
+				panic(&Refusal{Word: "bad_value", Offset: 0})
+			}
+		}
+	}
 	if !(v.Outcome).Known() {
 		panic(&Refusal{Word: "bad_enum", Offset: 0})
 	}
@@ -3608,6 +3675,15 @@ func encConfigObservationV2(out []byte, v *ConfigObservationV2, depth int) []byt
 		out = esc(out, v.Cause)
 	}
 	encodedCounter.check(out, 262144)
+	if len(v.Changed) != 0 {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "changed")
+		out = append(out, ':', ' ')
+		out = strs(out, v.Changed, depth+1)
+	}
+	encodedCounter.check(out, 262144)
 	out = append(out, '\n')
 	out = pad(out, depth)
 	out = append(out, '}')
@@ -3644,6 +3720,15 @@ func encDescribeResult(out []byte, v *DescribeResult, depth int) []byte {
 		out = esc(out, "refusal")
 		out = append(out, ':', ' ')
 		out = encOAImported0(out, v.Refusal, depth+1)
+	}
+	encodedCounter.check(out, 262144)
+	if v.Mechanism != nil {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "mechanism")
+		out = append(out, ':', ' ')
+		out = esc(out, string(*v.Mechanism))
 	}
 	encodedCounter.check(out, 262144)
 	out = append(out, '\n')
@@ -4157,6 +4242,56 @@ func encOAConfigObserverV2ObserveArguments(out []byte, v *oaConfigObserverV2Obse
 	return append(out, '}')
 }
 
+func encOAConfigObserverV2ObserveKeysArguments(out []byte, v *oaConfigObserverV2ObserveKeysArguments, depth int) []byte {
+	if n := len(v.Names); n < 1 || n > 64 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, oaElement := range v.Names {
+		if n := len(oaElement); n < 1 || n > 64 {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	for _, oaElement := range v.Names {
+		for i := 0; i < len(oaElement); i++ {
+			if c := oaElement[i]; !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '.' || c == '-') {
+				panic(&Refusal{Word: "bad_value", Offset: 0})
+			}
+		}
+	}
+	if n := len(v.Cursor); n > 512 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Cursor {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if v.WaitMs < 0 || v.WaitMs > 30000 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "names")
+	out = append(out, ':', ' ')
+	out = strs(out, v.Names, depth+1)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "cursor")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Cursor)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "wait_ms")
+	out = append(out, ':', ' ')
+	out = num(out, v.WaitMs)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
 func encOAServiceFrame(out []byte, v *oaServiceFrame, depth int) []byte {
 	out = append(out, '{')
 	out = append(out, '\n')
@@ -4182,6 +4317,26 @@ func encOAServiceFrame(out []byte, v *oaServiceFrame, depth int) []byte {
 	out = esc(out, "arguments")
 	out = append(out, ':', ' ')
 	out = append(out, v.Arguments...)
+	if v.TimeoutMs != nil {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "timeout_ms")
+		out = append(out, ':', ' ')
+		out = num(out, *v.TimeoutMs)
+	}
+	if v.Park != nil {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "park")
+		out = append(out, ':', ' ')
+		if *v.Park {
+			out = append(out, 't', 'r', 'u', 'e')
+		} else {
+			out = append(out, 'f', 'a', 'l', 's', 'e')
+		}
+	}
 	out = append(out, '\n')
 	out = pad(out, depth)
 	return append(out, '}')
@@ -4342,6 +4497,18 @@ func encOAConfigEditorV2ReplaceUserResult(out []byte, v *oaConfigEditorV2Replace
 }
 
 func encOAConfigObserverV2ObserveResult(out []byte, v *oaConfigObserverV2ObserveResult, depth int) []byte {
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "value")
+	out = append(out, ':', ' ')
+	out = encConfigObservationV2(out, &v.Value, depth+1)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOAConfigObserverV2ObserveKeysResult(out []byte, v *oaConfigObserverV2ObserveKeysResult, depth int) []byte {
 	out = append(out, '{')
 	out = append(out, '\n')
 	out = pad(out, depth+1)
@@ -7718,6 +7885,16 @@ func (r *reader) decodeConfigObservationV2() (*ConfigObservationV2, error) {
 					return nil, err
 				}
 				v.Cause = x
+			case "changed":
+				if seen&512 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 512
+				x, err := r.strList()
+				if err != nil {
+					return nil, err
+				}
+				v.Changed = x
 			default:
 				if err := r.skipValue(); err != nil {
 					return nil, err
@@ -7760,6 +7937,21 @@ func (r *reader) decodeConfigObservationV2() (*ConfigObservationV2, error) {
 	for _, c := range v.Cause {
 		if c < 0x20 || c >= 0x7f && c <= 0x9f {
 			return nil, r.refuse("bad_value")
+		}
+	}
+	if n := len(v.Changed); n > 64 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, oaElement := range v.Changed {
+		if n := len(oaElement); n < 1 || n > 64 {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	for _, oaElement := range v.Changed {
+		for i := 0; i < len(oaElement); i++ {
+			if c := oaElement[i]; !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '.' || c == '-') {
+				return nil, r.refuse("bad_value")
+			}
 		}
 	}
 	if !(v.Outcome).Known() {
@@ -7833,6 +8025,17 @@ func (r *reader) decodeDescribeResult() (*DescribeResult, error) {
 					return nil, err
 				}
 				v.Refusal = x
+			case "mechanism":
+				if seen&8 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 8
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				word := Mechanism(x)
+				v.Mechanism = &word
 			default:
 				if err := r.skipValue(); err != nil {
 					return nil, err
@@ -9087,6 +9290,111 @@ func (r *reader) decodeOAConfigObserverV2ObserveArguments() (*oaConfigObserverV2
 	return v, nil
 }
 
+func (r *reader) decodeOAConfigObserverV2ObserveKeysArguments() (*oaConfigObserverV2ObserveKeysArguments, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaConfigObserverV2ObserveKeysArguments{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "names":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.strList()
+				if err != nil {
+					return nil, err
+				}
+				v.Names = x
+			case "cursor":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Cursor = x
+			case "wait_ms":
+				if seen&4 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 4
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.WaitMs = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&7 != 7 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Names); n < 1 || n > 64 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, oaElement := range v.Names {
+		if n := len(oaElement); n < 1 || n > 64 {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	for _, oaElement := range v.Names {
+		for i := 0; i < len(oaElement); i++ {
+			if c := oaElement[i]; !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '.' || c == '-') {
+				return nil, r.refuse("bad_value")
+			}
+		}
+	}
+	if n := len(v.Cursor); n > 512 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Cursor {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if v.WaitMs < 0 || v.WaitMs > 30000 {
+		return nil, r.refuse("bad_value")
+	}
+	return v, nil
+}
+
 func (r *reader) decodeOAServiceFrame() (*oaServiceFrame, error) {
 	if r.at() != '{' {
 		return nil, r.refuse("wrong_type")
@@ -9155,6 +9463,26 @@ func (r *reader) decodeOAServiceFrame() (*oaServiceFrame, error) {
 					return nil, err
 				}
 				v.Arguments = x
+			case "timeout_ms":
+				if seen&16 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 16
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.TimeoutMs = &x
+			case "park":
+				if seen&32 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 32
+				x, err := r.boolean()
+				if err != nil {
+					return nil, err
+				}
+				v.Park = &x
 			default:
 				return nil, r.refuse("unknown_field")
 			}
@@ -9875,6 +10203,65 @@ func (r *reader) decodeOAConfigObserverV2ObserveResult() (*oaConfigObserverV2Obs
 	return v, nil
 }
 
+func (r *reader) decodeOAConfigObserverV2ObserveKeysResult() (*oaConfigObserverV2ObserveKeysResult, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaConfigObserverV2ObserveKeysResult{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "value":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeConfigObservationV2()
+				if err != nil {
+					return nil, err
+				}
+				v.Value = *x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
 func Decode(in []byte) (*Snapshot, error) {
 	r := &reader{buf: in}
 	r.ws()
@@ -10543,8 +10930,9 @@ func refusalRank(word string) int {
 type FrameWriter interface{ WriteFrame(frame []byte) error }
 type DispatchError string
 
-func (e DispatchError) Error() string { return string(e) }
-func servicePayload(frame []byte) (*oaServiceFrame, error) {
+func (e DispatchError) Error() string                      { return string(e) }
+func servicePayload(frame []byte) (*oaServiceFrame, error) { return servicePayloadMode(frame, false) }
+func servicePayloadMode(frame []byte, allowPark bool) (*oaServiceFrame, error) {
 	r := &reader{buf: frame}
 	r.ws()
 	v, err := r.decodeOAServiceFrame()
@@ -10558,7 +10946,102 @@ func servicePayload(frame []byte) (*oaServiceFrame, error) {
 	if v.Version != 1 {
 		return nil, DispatchError("unknown_version")
 	}
+	if v.Park != nil {
+		if !allowPark {
+			return nil, DispatchError("unknown_field")
+		}
+		if !*v.Park {
+			return nil, DispatchError("bad_value")
+		}
+	}
 	return v, nil
+}
+
+// CallContext is the context a handler of frame runs under: parent, the
+// transport's call context, which ends when the caller's connection closes,
+// ending also when the caller's remaining time the envelope carries runs out
+// (timeout_ms, abstraction-ipc IPC-A1). A frame without timeout_ms keeps
+// parent's own deadline, the server's documented default.
+func CallContext(parent context.Context, frame []byte) (context.Context, context.CancelFunc) {
+	v, err := servicePayload(frame)
+	if err != nil {
+		return context.WithCancel(parent)
+	}
+	return callContext(parent, v)
+}
+
+// maxTimeoutMs is 100 years: a timeout_ms above it reads as absent (IPC-A1).
+const maxTimeoutMs = int64(100 * 365 * 24 * 3600 * 1000)
+
+func callContext(parent context.Context, v *oaServiceFrame) (context.Context, context.CancelFunc) {
+	if v.TimeoutMs == nil || *v.TimeoutMs > maxTimeoutMs {
+		return context.WithCancel(parent)
+	}
+	ms := *v.TimeoutMs
+	if ms < 0 {
+		ms = 0
+	}
+	return context.WithTimeout(parent, time.Duration(ms)*time.Millisecond)
+}
+
+// RetimedFrame is frame with its timeout_ms set to timeoutMs, or removed when
+// timeoutMs is nil, for a relay that forwards a frame it received
+// (abstraction-ipc IPC-D2): the remainder to a peer that reads it, nothing to
+// one that did not advertise it (IPC-S6).
+func RetimedFrame(frame []byte, timeoutMs *int64) (out []byte, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				out = nil
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	v, err := servicePayload(frame)
+	if err != nil {
+		return nil, err
+	}
+	v.TimeoutMs = timeoutMs
+	out = encOAServiceFrame(nil, v, 0)
+	if _, err = servicePayload(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// exchangeTimed sends a client's frame. A transport whose peer reads
+// timeout_ms (IPC-S6) has it rebuilt with the call's remaining milliseconds
+// when it writes; any other transport sends frame as it is.
+func exchangeTimed(t interface{}, frame []byte, v oaServiceFrame) ([]byte, error) {
+	if x, ok := t.(interface {
+		ExchangeFrameTimed([]byte, func(int64) ([]byte, error)) ([]byte, error)
+	}); ok {
+		return x.ExchangeFrameTimed(frame, func(ms int64) (out []byte, err error) {
+			defer func() {
+				if p := recover(); p != nil {
+					if e, ok := p.(*Refusal); ok {
+						out = nil
+						err = e
+					} else {
+						panic(p)
+					}
+				}
+			}()
+			v.TimeoutMs = &ms
+			out = encOAServiceFrame(nil, &v, 0)
+			if _, err = servicePayload(out); err != nil {
+				return nil, err
+			}
+			return out, nil
+		})
+	}
+	x, ok := t.(interface{ ExchangeFrame([]byte) ([]byte, error) })
+	if !ok {
+		return nil, DispatchError("wrong_mode")
+	}
+	return x.ExchangeFrame(frame)
 }
 
 // ServiceName validates the request envelope and version for routing. The chosen
@@ -10649,13 +11132,13 @@ func serviceReply(v *oaServiceFrame, payload Raw, err error) (frame []byte, outE
 	}()
 	reply := oaServiceReply{Version: 1, Service: v.Service, Method: v.Method, Ok: err == nil, Payload: payload}
 	if err != nil {
-		e := oaServiceError{Code: string(ServiceErrorCodeHandlerError), Message: "handler failed"}
+		e := oaServiceError{Code: string(ServiceErrorCodeInternal), Message: "handler failed"}
 		switch x := err.(type) {
 		case *ServiceError:
 			if x.Code != "" {
 				e.Code = string(x.Code)
+				e.Message = x.Message
 			}
-			e.Message = x.Message
 		case DispatchError:
 			e.Code = string(x)
 			e.Message = ""
@@ -10675,7 +11158,12 @@ func serviceReply(v *oaServiceFrame, payload Raw, err error) (frame []byte, outE
 	return frame, nil
 }
 
-// handlerPanic writes a recovered handler panic and its stack to standard error.
+// handlerPanicSlog is log/slog's handler as this package found it; a program
+// that replaces it receives handler panics (logging LOG-S18).
+var handlerPanicSlog = slog.Default().Handler()
+
+// handlerPanic writes a recovered handler panic and its stack to standard
+// error, and to the program's own slog handler when it installed one.
 func handlerPanic(service, method string, p interface{}) {
 	value := "a value that is neither a string nor an error"
 	func() {
@@ -10689,7 +11177,14 @@ func handlerPanic(service, method string, p interface{}) {
 			value = v.String()
 		}
 	}()
-	print(service, " ", method, ": handler panic: ", value, "\n", string(debug.Stack()))
+	stack := string(debug.Stack())
+	print(service, " ", method, ": handler panic: ", value, "\n", stack)
+	go func() {
+		defer func() { _ = recover() }()
+		if slog.Default().Handler() != handlerPanicSlog {
+			slog.Error("handler panic", "crash.kind", "panic", "crash.source", "dispatcher", "crash.service", service, "crash.method", method, "crash.value", value, "crash.stack", stack)
+		}
+	}()
 }
 
 // EndpointContract is abstraction.facade/endpoint@1, which every dispatcher
@@ -10807,6 +11302,18 @@ func ServeEndpoint(frame []byte, program, version string, services ...ServedServ
 
 // ServeEndpointWithChecks supplies one program-level observation list.
 func ServeEndpointWithChecks(frame []byte, program, version string, checks []EndpointProducerCheck, services ...ServedService) ([]byte, error) {
+	return serveEndpoint(context.Background(), frame, program, version, checks, services...)
+}
+
+// ServeEndpointContext is ServeEndpoint under the transport's call context,
+// which ends when the caller's connection closes. Each service answers
+// through its ExchangeFrameContext, whose handler runs under ctx ending also
+// at the caller's timeout_ms.
+func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error) {
+	return serveEndpoint(ctx, frame, program, version, nil, services...)
+}
+
+func serveEndpoint(ctx context.Context, frame []byte, program, version string, checks []EndpointProducerCheck, services ...ServedService) ([]byte, error) {
 	v, err := servicePayload(frame)
 	if err != nil {
 		return nil, err
@@ -10821,6 +11328,11 @@ func ServeEndpointWithChecks(frame []byte, program, version string, checks []End
 	for _, service := range services {
 		if service.ServiceContract() != v.Service {
 			continue
+		}
+		if exchanger, ok := service.(interface {
+			ExchangeFrameContext(context.Context, []byte) ([]byte, error)
+		}); ok {
+			return exchanger.ExchangeFrameContext(ctx, frame)
 		}
 		if exchanger, ok := service.(interface{ ExchangeFrame([]byte) ([]byte, error) }); ok {
 			return exchanger.ExchangeFrame(frame)
@@ -10901,7 +11413,7 @@ func ServeEndpointRemote(frame []byte, program, version string, admit func(contr
 		defer func() {
 			if p := recover(); p != nil {
 				handlerPanic(v.Service, v.Method+" admission", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}()
 		return admit(v.Service, v.Method, profile)
@@ -10963,6 +11475,107 @@ func RemoteMethodProfile(service interface{}, contract, method string) string {
 	return "local"
 }
 
+// contextTransport sends each frame under one context. A context already done
+// sends nothing; otherwise the frame goes through the transport's
+// ExchangeFrameContext or WriteFrameContext when it has them, as
+// listen.FrameClient does, or its ExchangeFrame or WriteFrame.
+type contextTransport struct {
+	transport interface{}
+	ctx       context.Context
+}
+
+func withContext(transport interface{}, ctx context.Context) contextTransport {
+	if c, ok := transport.(contextTransport); ok {
+		transport = c.transport
+	}
+	return contextTransport{transport: transport, ctx: ctx}
+}
+func (c contextTransport) ExchangeFrame(frame []byte) ([]byte, error) {
+	if err := c.ctx.Err(); err != nil {
+		return nil, err
+	}
+	if t, ok := c.transport.(interface {
+		ExchangeFrameContext(context.Context, []byte) ([]byte, error)
+	}); ok {
+		return t.ExchangeFrameContext(c.ctx, frame)
+	}
+	t, ok := c.transport.(interface{ ExchangeFrame([]byte) ([]byte, error) })
+	if !ok {
+		return nil, DispatchError("wrong_mode")
+	}
+	return t.ExchangeFrame(frame)
+}
+func (c contextTransport) ExchangeFrameTimed(frame []byte, timed func(int64) ([]byte, error)) ([]byte, error) {
+	if err := c.ctx.Err(); err != nil {
+		return nil, err
+	}
+	if t, ok := c.transport.(interface {
+		ExchangeFrameTimedContext(context.Context, []byte, func(int64) ([]byte, error)) ([]byte, error)
+	}); ok {
+		return t.ExchangeFrameTimedContext(c.ctx, frame, timed)
+	}
+	return c.ExchangeFrame(frame)
+}
+func (c contextTransport) WriteFrame(frame []byte) error {
+	if err := c.ctx.Err(); err != nil {
+		return err
+	}
+	if t, ok := c.transport.(interface {
+		WriteFrameContext(context.Context, []byte) error
+	}); ok {
+		return t.WriteFrameContext(c.ctx, frame)
+	}
+	t, ok := c.transport.(interface{ WriteFrame([]byte) error })
+	if !ok {
+		return DispatchError("wrong_mode")
+	}
+	return t.WriteFrame(frame)
+}
+
+func (c contextTransport) ExchangeFrameParked(frame []byte, timed func(int64) ([]byte, error), parked func(*int64) ([]byte, error)) ([]byte, bool, error) {
+	if err := c.ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	if t, ok := c.transport.(interface {
+		ExchangeFrameParkedContext(context.Context, []byte, func(int64) ([]byte, error), func(*int64) ([]byte, error)) ([]byte, bool, error)
+	}); ok {
+		return t.ExchangeFrameParkedContext(c.ctx, frame, timed, parked)
+	}
+	reply, err := c.ExchangeFrameTimed(frame, timed)
+	return reply, false, err
+}
+func exchangeParkedWait(t interface{}, frame []byte, v oaServiceFrame) ([]byte, bool, error) {
+	if x, ok := t.(interface {
+		ExchangeFrameParked([]byte, func(int64) ([]byte, error), func(*int64) ([]byte, error)) ([]byte, bool, error)
+	}); ok {
+		build := func(park bool, ms *int64) (out []byte, err error) {
+			defer func() {
+				if p := recover(); p != nil {
+					if e, ok := p.(*Refusal); ok {
+						out = nil
+						err = e
+					} else {
+						panic(p)
+					}
+				}
+			}()
+			request := v
+			request.TimeoutMs = ms
+			if park {
+				request.Park = &park
+			}
+			out = encOAServiceFrame(nil, &request, 0)
+			if _, err = servicePayloadMode(out, park); err != nil {
+				return nil, err
+			}
+			return out, nil
+		}
+		return x.ExchangeFrameParked(frame, func(ms int64) ([]byte, error) { return build(false, &ms) }, func(ms *int64) ([]byte, error) { return build(true, ms) })
+	}
+	reply, err := exchangeTimed(t, frame, v)
+	return reply, false, err
+}
+
 type ConfigReader interface {
 	Read(overrides RunOverrides) (Snapshot, error)
 }
@@ -10975,8 +11588,26 @@ func NewConfigReaderClient(t ConfigReaderTransport) *ConfigReaderClient {
 	return &ConfigReaderClient{transport: t}
 }
 
-type ConfigReaderDispatcher struct{ Handler ConfigReader }
+type ConfigReaderDispatcher struct {
+	Handler ConfigReader
+	// HandlerFor, when set, makes the handler of each call, under a context that
+	// ends when the caller's connection closes or its timeout_ms runs out
+	// (CallContext). It answers in place of Handler.
+	HandlerFor func(ctx context.Context) ConfigReader
+}
 
+func (d *ConfigReaderDispatcher) handler(ctx context.Context, v *oaServiceFrame) (ConfigReader, context.CancelFunc) {
+	if d.HandlerFor == nil {
+		return d.Handler, func() {}
+	}
+	ctx, cancel := callContext(ctx, v)
+	return d.HandlerFor(ctx), cancel
+}
+
+// WithContext returns a client that sends each call under ctx.
+func (c *ConfigReaderClient) WithContext(ctx context.Context) *ConfigReaderClient {
+	return &ConfigReaderClient{transport: withContext(c.transport, ctx)}
+}
 func (d *ConfigReaderDispatcher) RemoteMethodProfile(contract, method string) (string, bool) {
 	if contract == "abstraction.facade/endpoint@1" && method == "Describe" {
 		return "see", true
@@ -11010,7 +11641,7 @@ func (c *ConfigReaderClient) Read(overrides RunOverrides) (result Snapshot, err 
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -11081,7 +11712,16 @@ func (d *ConfigReaderDispatcher) WriteFrame(frame []byte) error {
 		return DispatchError("unknown_method")
 	}
 }
+
+// ExchangeFrame answers one request frame outside any transport call.
 func (d *ConfigReaderDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
+	return d.ExchangeFrameContext(context.Background(), frame)
+}
+
+// ExchangeFrameContext answers one request frame. ctx is the transport's call
+// context, which ends when the caller's connection closes; HandlerFor's handler
+// runs under it, ending also at the caller's timeout_ms.
+func (d *ConfigReaderDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error) {
 	v, err := servicePayload(frame)
 	if err != nil {
 		return nil, err
@@ -11107,13 +11747,15 @@ func (d *ConfigReaderDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeRead(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeRead(h, args)
 		return serviceReply(v, payload, err)
 	default:
 		return serviceReply(v, "", DispatchError("unknown_method"))
 	}
 }
-func (d *ConfigReaderDispatcher) invokeRead(args *oaConfigReaderReadArguments) (payload Raw, err error) {
+func (d *ConfigReaderDispatcher) invokeRead(h ConfigReader, args *oaConfigReaderReadArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -11121,12 +11763,12 @@ func (d *ConfigReaderDispatcher) invokeRead(args *oaConfigReaderReadArguments) (
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.config/reader@1", "Read", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result Snapshot
-	result, err = d.Handler.Read(args.Overrides)
+	result, err = h.Read(args.Overrides)
 	if err != nil {
 		return
 	}
@@ -11160,8 +11802,26 @@ func NewConfigEditorClient(t ConfigEditorTransport) *ConfigEditorClient {
 	return &ConfigEditorClient{transport: t}
 }
 
-type ConfigEditorDispatcher struct{ Handler ConfigEditor }
+type ConfigEditorDispatcher struct {
+	Handler ConfigEditor
+	// HandlerFor, when set, makes the handler of each call, under a context that
+	// ends when the caller's connection closes or its timeout_ms runs out
+	// (CallContext). It answers in place of Handler.
+	HandlerFor func(ctx context.Context) ConfigEditor
+}
 
+func (d *ConfigEditorDispatcher) handler(ctx context.Context, v *oaServiceFrame) (ConfigEditor, context.CancelFunc) {
+	if d.HandlerFor == nil {
+		return d.Handler, func() {}
+	}
+	ctx, cancel := callContext(ctx, v)
+	return d.HandlerFor(ctx), cancel
+}
+
+// WithContext returns a client that sends each call under ctx.
+func (c *ConfigEditorClient) WithContext(ctx context.Context) *ConfigEditorClient {
+	return &ConfigEditorClient{transport: withContext(c.transport, ctx)}
+}
 func (d *ConfigEditorDispatcher) RemoteMethodProfile(contract, method string) (string, bool) {
 	if contract == "abstraction.facade/endpoint@1" && method == "Describe" {
 		return "see", true
@@ -11197,7 +11857,7 @@ func (c *ConfigEditorClient) ReadUser() (result UserSnapshot, err error) {
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -11239,7 +11899,7 @@ func (c *ConfigEditorClient) ReplaceUser(expectedRevision string, values UserSet
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -11312,7 +11972,16 @@ func (d *ConfigEditorDispatcher) WriteFrame(frame []byte) error {
 		return DispatchError("unknown_method")
 	}
 }
+
+// ExchangeFrame answers one request frame outside any transport call.
 func (d *ConfigEditorDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
+	return d.ExchangeFrameContext(context.Background(), frame)
+}
+
+// ExchangeFrameContext answers one request frame. ctx is the transport's call
+// context, which ends when the caller's connection closes; HandlerFor's handler
+// runs under it, ending also at the caller's timeout_ms.
+func (d *ConfigEditorDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error) {
 	v, err := servicePayload(frame)
 	if err != nil {
 		return nil, err
@@ -11338,7 +12007,9 @@ func (d *ConfigEditorDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeReadUser(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeReadUser(h, args)
 		return serviceReply(v, payload, err)
 	case "ReplaceUser":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -11351,13 +12022,15 @@ func (d *ConfigEditorDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeReplaceUser(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeReplaceUser(h, args)
 		return serviceReply(v, payload, err)
 	default:
 		return serviceReply(v, "", DispatchError("unknown_method"))
 	}
 }
-func (d *ConfigEditorDispatcher) invokeReadUser(args *oaConfigEditorReadUserArguments) (payload Raw, err error) {
+func (d *ConfigEditorDispatcher) invokeReadUser(h ConfigEditor, args *oaConfigEditorReadUserArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -11365,12 +12038,12 @@ func (d *ConfigEditorDispatcher) invokeReadUser(args *oaConfigEditorReadUserArgu
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.config/editor@1", "ReadUser", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result UserSnapshot
-	result, err = d.Handler.ReadUser()
+	result, err = h.ReadUser()
 	if err != nil {
 		return
 	}
@@ -11390,7 +12063,7 @@ func (d *ConfigEditorDispatcher) invokeReadUser(args *oaConfigEditorReadUserArgu
 	}
 	return
 }
-func (d *ConfigEditorDispatcher) invokeReplaceUser(args *oaConfigEditorReplaceUserArguments) (payload Raw, err error) {
+func (d *ConfigEditorDispatcher) invokeReplaceUser(h ConfigEditor, args *oaConfigEditorReplaceUserArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -11398,12 +12071,12 @@ func (d *ConfigEditorDispatcher) invokeReplaceUser(args *oaConfigEditorReplaceUs
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.config/editor@1", "ReplaceUser", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result UserReplaceResult
-	result, err = d.Handler.ReplaceUser(args.ExpectedRevision, args.Values)
+	result, err = h.ReplaceUser(args.ExpectedRevision, args.Values)
 	if err != nil {
 		return
 	}
@@ -11436,8 +12109,26 @@ func NewConfigObserverClient(t ConfigObserverTransport) *ConfigObserverClient {
 	return &ConfigObserverClient{transport: t}
 }
 
-type ConfigObserverDispatcher struct{ Handler ConfigObserver }
+type ConfigObserverDispatcher struct {
+	Handler ConfigObserver
+	// HandlerFor, when set, makes the handler of each call, under a context that
+	// ends when the caller's connection closes or its timeout_ms runs out
+	// (CallContext). It answers in place of Handler.
+	HandlerFor func(ctx context.Context) ConfigObserver
+}
 
+func (d *ConfigObserverDispatcher) handler(ctx context.Context, v *oaServiceFrame) (ConfigObserver, context.CancelFunc) {
+	if d.HandlerFor == nil {
+		return d.Handler, func() {}
+	}
+	ctx, cancel := callContext(ctx, v)
+	return d.HandlerFor(ctx), cancel
+}
+
+// WithContext returns a client that sends each call under ctx.
+func (c *ConfigObserverClient) WithContext(ctx context.Context) *ConfigObserverClient {
+	return &ConfigObserverClient{transport: withContext(c.transport, ctx)}
+}
 func (d *ConfigObserverDispatcher) RemoteMethodProfile(contract, method string) (string, bool) {
 	if contract == "abstraction.facade/endpoint@1" && method == "Describe" {
 		return "see", true
@@ -11471,7 +12162,7 @@ func (c *ConfigObserverClient) Observe(overrides RunOverrides, cursor string, wa
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -11567,7 +12258,16 @@ func (d *ConfigObserverDispatcher) WriteFrame(frame []byte) error {
 		return DispatchError("unknown_method")
 	}
 }
+
+// ExchangeFrame answers one request frame outside any transport call.
 func (d *ConfigObserverDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
+	return d.ExchangeFrameContext(context.Background(), frame)
+}
+
+// ExchangeFrameContext answers one request frame. ctx is the transport's call
+// context, which ends when the caller's connection closes; HandlerFor's handler
+// runs under it, ending also at the caller's timeout_ms.
+func (d *ConfigObserverDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error) {
 	v, err := servicePayload(frame)
 	if err != nil {
 		return nil, err
@@ -11593,13 +12293,15 @@ func (d *ConfigObserverDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeObserve(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeObserve(h, args)
 		return serviceReply(v, payload, err)
 	default:
 		return serviceReply(v, "", DispatchError("unknown_method"))
 	}
 }
-func (d *ConfigObserverDispatcher) invokeObserve(args *oaConfigObserverObserveArguments) (payload Raw, err error) {
+func (d *ConfigObserverDispatcher) invokeObserve(h ConfigObserver, args *oaConfigObserverObserveArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -11607,12 +12309,12 @@ func (d *ConfigObserverDispatcher) invokeObserve(args *oaConfigObserverObserveAr
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.config/observer@1", "Observe", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result ConfigObservation
-	result, err = d.Handler.Observe(args.Overrides, args.Cursor, args.WaitMs)
+	result, err = h.Observe(args.Overrides, args.Cursor, args.WaitMs)
 	if err != nil {
 		return
 	}
@@ -11650,8 +12352,26 @@ func NewConfigReaderV2Client(t ConfigReaderV2Transport) *ConfigReaderV2Client {
 	return &ConfigReaderV2Client{transport: t}
 }
 
-type ConfigReaderV2Dispatcher struct{ Handler ConfigReaderV2 }
+type ConfigReaderV2Dispatcher struct {
+	Handler ConfigReaderV2
+	// HandlerFor, when set, makes the handler of each call, under a context that
+	// ends when the caller's connection closes or its timeout_ms runs out
+	// (CallContext). It answers in place of Handler.
+	HandlerFor func(ctx context.Context) ConfigReaderV2
+}
 
+func (d *ConfigReaderV2Dispatcher) handler(ctx context.Context, v *oaServiceFrame) (ConfigReaderV2, context.CancelFunc) {
+	if d.HandlerFor == nil {
+		return d.Handler, func() {}
+	}
+	ctx, cancel := callContext(ctx, v)
+	return d.HandlerFor(ctx), cancel
+}
+
+// WithContext returns a client that sends each call under ctx.
+func (c *ConfigReaderV2Client) WithContext(ctx context.Context) *ConfigReaderV2Client {
+	return &ConfigReaderV2Client{transport: withContext(c.transport, ctx)}
+}
 func (d *ConfigReaderV2Dispatcher) RemoteMethodProfile(contract, method string) (string, bool) {
 	if contract == "abstraction.facade/endpoint@1" && method == "Describe" {
 		return "see", true
@@ -11687,7 +12407,7 @@ func (c *ConfigReaderV2Client) Read(names []string) (result ReadResult, err erro
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -11733,7 +12453,7 @@ func (c *ConfigReaderV2Client) Describe() (result DescribeResult, err error) {
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -11787,7 +12507,7 @@ func (d *ConfigReaderV2Dispatcher) ServiceContract() string { return "abstractio
 
 // DescribeServiceDefinitionHash is gen --hash over the canonical service definition.
 func (d *ConfigReaderV2Dispatcher) DescribeServiceDefinitionHash() string {
-	return "sha256:f06f2459556a2c4ece965f50985b87b52acf8da2bb859c39b1f993bbf13eb823"
+	return "sha256:9c11405ece4630d89e922a3b666fefbbc5984979e33126014472f531d22bee5c"
 }
 func (d *ConfigReaderV2Dispatcher) WriteFrame(frame []byte) error {
 	v, err := servicePayload(frame)
@@ -11806,7 +12526,16 @@ func (d *ConfigReaderV2Dispatcher) WriteFrame(frame []byte) error {
 		return DispatchError("unknown_method")
 	}
 }
+
+// ExchangeFrame answers one request frame outside any transport call.
 func (d *ConfigReaderV2Dispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
+	return d.ExchangeFrameContext(context.Background(), frame)
+}
+
+// ExchangeFrameContext answers one request frame. ctx is the transport's call
+// context, which ends when the caller's connection closes; HandlerFor's handler
+// runs under it, ending also at the caller's timeout_ms.
+func (d *ConfigReaderV2Dispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error) {
 	v, err := servicePayload(frame)
 	if err != nil {
 		return nil, err
@@ -11832,7 +12561,9 @@ func (d *ConfigReaderV2Dispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeRead(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeRead(h, args)
 		return serviceReply(v, payload, err)
 	case "Describe":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -11845,13 +12576,15 @@ func (d *ConfigReaderV2Dispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeDescribe(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeDescribe(h, args)
 		return serviceReply(v, payload, err)
 	default:
 		return serviceReply(v, "", DispatchError("unknown_method"))
 	}
 }
-func (d *ConfigReaderV2Dispatcher) invokeRead(args *oaConfigReaderV2ReadArguments) (payload Raw, err error) {
+func (d *ConfigReaderV2Dispatcher) invokeRead(h ConfigReaderV2, args *oaConfigReaderV2ReadArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -11859,12 +12592,12 @@ func (d *ConfigReaderV2Dispatcher) invokeRead(args *oaConfigReaderV2ReadArgument
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.config/reader@2", "Read", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result ReadResult
-	result, err = d.Handler.Read(args.Names)
+	result, err = h.Read(args.Names)
 	if err != nil {
 		return
 	}
@@ -11888,7 +12621,7 @@ func (d *ConfigReaderV2Dispatcher) invokeRead(args *oaConfigReaderV2ReadArgument
 	}
 	return
 }
-func (d *ConfigReaderV2Dispatcher) invokeDescribe(args *oaConfigReaderV2DescribeArguments) (payload Raw, err error) {
+func (d *ConfigReaderV2Dispatcher) invokeDescribe(h ConfigReaderV2, args *oaConfigReaderV2DescribeArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -11896,12 +12629,12 @@ func (d *ConfigReaderV2Dispatcher) invokeDescribe(args *oaConfigReaderV2Describe
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.config/reader@2", "Describe", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result DescribeResult
-	result, err = d.Handler.Describe()
+	result, err = h.Describe()
 	if err != nil {
 		return
 	}
@@ -11935,8 +12668,26 @@ func NewConfigEditorV2Client(t ConfigEditorV2Transport) *ConfigEditorV2Client {
 	return &ConfigEditorV2Client{transport: t}
 }
 
-type ConfigEditorV2Dispatcher struct{ Handler ConfigEditorV2 }
+type ConfigEditorV2Dispatcher struct {
+	Handler ConfigEditorV2
+	// HandlerFor, when set, makes the handler of each call, under a context that
+	// ends when the caller's connection closes or its timeout_ms runs out
+	// (CallContext). It answers in place of Handler.
+	HandlerFor func(ctx context.Context) ConfigEditorV2
+}
 
+func (d *ConfigEditorV2Dispatcher) handler(ctx context.Context, v *oaServiceFrame) (ConfigEditorV2, context.CancelFunc) {
+	if d.HandlerFor == nil {
+		return d.Handler, func() {}
+	}
+	ctx, cancel := callContext(ctx, v)
+	return d.HandlerFor(ctx), cancel
+}
+
+// WithContext returns a client that sends each call under ctx.
+func (c *ConfigEditorV2Client) WithContext(ctx context.Context) *ConfigEditorV2Client {
+	return &ConfigEditorV2Client{transport: withContext(c.transport, ctx)}
+}
 func (d *ConfigEditorV2Dispatcher) RemoteMethodProfile(contract, method string) (string, bool) {
 	if contract == "abstraction.facade/endpoint@1" && method == "Describe" {
 		return "see", true
@@ -11972,7 +12723,7 @@ func (c *ConfigEditorV2Client) ReadUser() (result UserReadResultV2, err error) {
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -12018,7 +12769,7 @@ func (c *ConfigEditorV2Client) ReplaceUser(expectedRevision string, changes []Ch
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -12091,7 +12842,16 @@ func (d *ConfigEditorV2Dispatcher) WriteFrame(frame []byte) error {
 		return DispatchError("unknown_method")
 	}
 }
+
+// ExchangeFrame answers one request frame outside any transport call.
 func (d *ConfigEditorV2Dispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
+	return d.ExchangeFrameContext(context.Background(), frame)
+}
+
+// ExchangeFrameContext answers one request frame. ctx is the transport's call
+// context, which ends when the caller's connection closes; HandlerFor's handler
+// runs under it, ending also at the caller's timeout_ms.
+func (d *ConfigEditorV2Dispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error) {
 	v, err := servicePayload(frame)
 	if err != nil {
 		return nil, err
@@ -12117,7 +12877,9 @@ func (d *ConfigEditorV2Dispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeReadUser(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeReadUser(h, args)
 		return serviceReply(v, payload, err)
 	case "ReplaceUser":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -12130,13 +12892,15 @@ func (d *ConfigEditorV2Dispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeReplaceUser(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeReplaceUser(h, args)
 		return serviceReply(v, payload, err)
 	default:
 		return serviceReply(v, "", DispatchError("unknown_method"))
 	}
 }
-func (d *ConfigEditorV2Dispatcher) invokeReadUser(args *oaConfigEditorV2ReadUserArguments) (payload Raw, err error) {
+func (d *ConfigEditorV2Dispatcher) invokeReadUser(h ConfigEditorV2, args *oaConfigEditorV2ReadUserArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -12144,12 +12908,12 @@ func (d *ConfigEditorV2Dispatcher) invokeReadUser(args *oaConfigEditorV2ReadUser
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.config/editor@2", "ReadUser", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result UserReadResultV2
-	result, err = d.Handler.ReadUser()
+	result, err = h.ReadUser()
 	if err != nil {
 		return
 	}
@@ -12173,7 +12937,7 @@ func (d *ConfigEditorV2Dispatcher) invokeReadUser(args *oaConfigEditorV2ReadUser
 	}
 	return
 }
-func (d *ConfigEditorV2Dispatcher) invokeReplaceUser(args *oaConfigEditorV2ReplaceUserArguments) (payload Raw, err error) {
+func (d *ConfigEditorV2Dispatcher) invokeReplaceUser(h ConfigEditorV2, args *oaConfigEditorV2ReplaceUserArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -12181,12 +12945,12 @@ func (d *ConfigEditorV2Dispatcher) invokeReplaceUser(args *oaConfigEditorV2Repla
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.config/editor@2", "ReplaceUser", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result UserReplaceResultV2
-	result, err = d.Handler.ReplaceUser(args.ExpectedRevision, args.Changes)
+	result, err = h.ReplaceUser(args.ExpectedRevision, args.Changes)
 	if err != nil {
 		return
 	}
@@ -12207,8 +12971,19 @@ func (d *ConfigEditorV2Dispatcher) invokeReplaceUser(args *oaConfigEditorV2Repla
 	return
 }
 
+// ParkedServiceMethod reads the untrusted envelope for local preflight. It
+// leaves transport negotiation and typed argument validation to the receiver.
+func ParkedServiceMethod(frame []byte) (service, method string, parked bool, err error) {
+	v, err := servicePayloadMode(frame, true)
+	if err != nil {
+		return "", "", false, err
+	}
+	return v.Service, v.Method, v.Park != nil, nil
+}
+
 type ConfigObserverV2 interface {
 	Observe(cursor string, waitMs int64) (ConfigObservationV2, error)
+	ObserveKeys(names []string, cursor string, waitMs int64) (ConfigObservationV2, error)
 }
 type ConfigObserverV2Transport interface {
 	FrameExchanger
@@ -12219,8 +12994,28 @@ func NewConfigObserverV2Client(t ConfigObserverV2Transport) *ConfigObserverV2Cli
 	return &ConfigObserverV2Client{transport: t}
 }
 
-type ConfigObserverV2Dispatcher struct{ Handler ConfigObserverV2 }
+type ConfigObserverV2Dispatcher struct {
+	Handler ConfigObserverV2
+	// HandlerFor, when set, makes the handler of each call, under a context that
+	// ends when the caller's connection closes or its timeout_ms runs out
+	// (CallContext). It answers in place of Handler.
+	HandlerFor func(ctx context.Context) ConfigObserverV2
+	// ParkedObserveKeys joins a validated local parked observation to its call.
+	ParkedObserveKeys func(context.Context, *int64) (ConfigObserverV2, error)
+}
 
+func (d *ConfigObserverV2Dispatcher) handler(ctx context.Context, v *oaServiceFrame) (ConfigObserverV2, context.CancelFunc) {
+	if d.HandlerFor == nil {
+		return d.Handler, func() {}
+	}
+	ctx, cancel := callContext(ctx, v)
+	return d.HandlerFor(ctx), cancel
+}
+
+// WithContext returns a client that sends each call under ctx.
+func (c *ConfigObserverV2Client) WithContext(ctx context.Context) *ConfigObserverV2Client {
+	return &ConfigObserverV2Client{transport: withContext(c.transport, ctx)}
+}
 func (d *ConfigObserverV2Dispatcher) RemoteMethodProfile(contract, method string) (string, bool) {
 	if contract == "abstraction.facade/endpoint@1" && method == "Describe" {
 		return "see", true
@@ -12233,6 +13028,8 @@ func (d *ConfigObserverV2Dispatcher) RemoteMethodProfile(contract, method string
 	}
 	switch method {
 	case "Observe":
+		return "local", true
+	case "ObserveKeys":
 		return "local", true
 	}
 	return "local", false
@@ -12254,7 +13051,7 @@ func (c *ConfigObserverV2Client) Observe(cursor string, waitMs int64) (result Co
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -12300,6 +13097,77 @@ func (c *ConfigObserverV2Client) ObservePages(cursor string, waitMs int64) func(
 		}
 	}
 }
+func (c *ConfigObserverV2Client) ObserveKeys(names []string, cursor string, waitMs int64) (result ConfigObservationV2, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	args := oaConfigObserverV2ObserveKeysArguments{Names: names, Cursor: cursor, WaitMs: waitMs}
+	v := oaServiceFrame{Version: 1, Service: "abstraction.config/observer@2", Method: "ObserveKeys", Arguments: Raw(encOAConfigObserverV2ObserveKeysArguments(nil, &args, 1))}
+	frame := encOAServiceFrame(nil, &v, 0)
+	if _, err = servicePayload(frame); err != nil {
+		return
+	}
+	var response []byte
+	if args.WaitMs == 30000 {
+		var expired bool
+		response, expired, err = exchangeParkedWait(c.transport, frame, v)
+		if expired && err == nil {
+			return ConfigObservationV2{Outcome: ObservationOutcomeV2Unchanged, Cursor: args.Cursor}, nil
+		}
+	} else {
+		response, err = exchangeTimed(c.transport, frame, v)
+	}
+	if err != nil {
+		return
+	}
+	var payload Raw
+	payload, err = serviceResponse(response, v.Service, v.Method)
+	if err != nil {
+		return
+	}
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	var decoded *oaConfigObserverV2ObserveKeysResult
+	decoded, err = r.decodeOAConfigObserverV2ObserveKeysResult()
+	if err != nil {
+		return
+	}
+	_ = decoded
+	r.ws()
+	if r.pos != len(r.buf) {
+		err = r.refuse("trailing_bytes")
+		return
+	}
+	result = decoded.Value
+	return
+}
+
+// ObserveKeysPages yields one bounded observation per request. A later range resumes
+// at the last successful cursor after an error; no call is retried inside a request.
+func (c *ConfigObserverV2Client) ObserveKeysPages(names []string, cursor string, waitMs int64) func(func(ConfigObservationV2, error) bool) {
+	return func(_observeYield func(ConfigObservationV2, error) bool) {
+		if waitMs < 0 || waitMs > 30000 {
+			var _observePage ConfigObservationV2
+			_observeYield(_observePage, &ServiceError{Code: "invalid_request", Message: "observe wait_ms is 0..30000"})
+			return
+		}
+		for {
+			_observePage, _observeErr := c.ObserveKeys(names, cursor, waitMs)
+			if _observeErr == nil {
+				cursor = _observePage.Cursor
+			}
+			if !_observeYield(_observePage, _observeErr) || _observeErr != nil {
+				return
+			}
+		}
+	}
+}
 
 // DescribeService is this dispatcher's service as abstraction.facade/endpoint@1 Describe lists it:
 // ready unless its handler implements Ready() (bool, string) and reports otherwise.
@@ -12329,7 +13197,7 @@ func (d *ConfigObserverV2Dispatcher) ServiceContract() string { return "abstract
 
 // DescribeServiceDefinitionHash is gen --hash over the canonical service definition.
 func (d *ConfigObserverV2Dispatcher) DescribeServiceDefinitionHash() string {
-	return "sha256:85e337e490511aaa0c5c4bd6cfe8d7933ac8d444cebdcfc91db477ae16246bf7"
+	return "sha256:6942e3f4180de851a555e4ee74dcead0763b3dca23b410d3440f1647ebd033e9"
 }
 func (d *ConfigObserverV2Dispatcher) WriteFrame(frame []byte) error {
 	v, err := servicePayload(frame)
@@ -12342,14 +13210,28 @@ func (d *ConfigObserverV2Dispatcher) WriteFrame(frame []byte) error {
 	switch v.Method {
 	case "Observe":
 		return DispatchError("wrong_mode")
+	case "ObserveKeys":
+		return DispatchError("wrong_mode")
 	default:
 		return DispatchError("unknown_method")
 	}
 }
+
+// ExchangeFrame answers one request frame outside any transport call.
 func (d *ConfigObserverV2Dispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
-	v, err := servicePayload(frame)
+	return d.ExchangeFrameContext(context.Background(), frame)
+}
+
+// ExchangeFrameContext answers one request frame. ctx is the transport's call
+// context, which ends when the caller's connection closes; HandlerFor's handler
+// runs under it, ending also at the caller's timeout_ms.
+func (d *ConfigObserverV2Dispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error) {
+	v, err := servicePayloadMode(frame, d.ParkedObserveKeys != nil)
 	if err != nil {
 		return nil, err
+	}
+	if v.Park != nil && (v.Service != "abstraction.config/observer@2" || v.Method != "ObserveKeys") {
+		return nil, DispatchError("unknown_field")
 	}
 	if v.Service == EndpointContract {
 		return DescribeEndpoint(frame, "", "", d)
@@ -12372,13 +13254,41 @@ func (d *ConfigObserverV2Dispatcher) ExchangeFrame(frame []byte) ([]byte, error)
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeObserve(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeObserve(h, args)
+		return serviceReply(v, payload, err)
+	case "ObserveKeys":
+		r := &reader{buf: []byte(v.Arguments), depth: 1}
+		r.ws()
+		args, err := r.decodeOAConfigObserverV2ObserveKeysArguments()
+		if err != nil {
+			return serviceReply(v, "", err)
+		}
+		r.ws()
+		if r.pos != len(r.buf) {
+			return serviceReply(v, "", r.refuse("trailing_bytes"))
+		}
+		if v.Park != nil {
+			if args.WaitMs != 30000 {
+				return serviceReply(v, "", DispatchError("bad_value"))
+			}
+			h, e := d.ParkedObserveKeys(ctx, v.TimeoutMs)
+			if e != nil {
+				return serviceReply(v, "", e)
+			}
+			payload, err := d.invokeObserveKeys(h, args)
+			return serviceReply(v, payload, err)
+		}
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeObserveKeys(h, args)
 		return serviceReply(v, payload, err)
 	default:
 		return serviceReply(v, "", DispatchError("unknown_method"))
 	}
 }
-func (d *ConfigObserverV2Dispatcher) invokeObserve(args *oaConfigObserverV2ObserveArguments) (payload Raw, err error) {
+func (d *ConfigObserverV2Dispatcher) invokeObserve(h ConfigObserverV2, args *oaConfigObserverV2ObserveArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -12386,12 +13296,12 @@ func (d *ConfigObserverV2Dispatcher) invokeObserve(args *oaConfigObserverV2Obser
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.config/observer@2", "Observe", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result ConfigObservationV2
-	result, err = d.Handler.Observe(args.Cursor, args.WaitMs)
+	result, err = h.Observe(args.Cursor, args.WaitMs)
 	if err != nil {
 		return
 	}
@@ -12411,8 +13321,41 @@ func (d *ConfigObserverV2Dispatcher) invokeObserve(args *oaConfigObserverV2Obser
 	}
 	return
 }
+func (d *ConfigObserverV2Dispatcher) invokeObserveKeys(h ConfigObserverV2, args *oaConfigObserverV2ObserveKeysArguments) (payload Raw, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			payload = ""
+			if _, ok := p.(*Refusal); ok {
+				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+			} else {
+				handlerPanic("abstraction.config/observer@2", "ObserveKeys", p)
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
+			}
+		}
+	}()
+	var result ConfigObservationV2
+	result, err = h.ObserveKeys(args.Names, args.Cursor, args.WaitMs)
+	if err != nil {
+		return
+	}
+	value := oaConfigObserverV2ObserveKeysResult{Value: result}
+	payload = Raw(encOAConfigObserverV2ObserveKeysResult(nil, &value, 1))
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	if _, e := r.decodeOAConfigObserverV2ObserveKeysResult(); e != nil {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+		return
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+	}
+	return
+}
 
-const ConfigCatalogueJSON = "[{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep cached objects up to this size.\",\"group\":\"storage\",\"key\":\"cache_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"},{\"bytes\":68719476736,\"kind\":\"bytes\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854775807,\"min\":0}},{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep cached objects for this long.\",\"group\":\"storage\",\"key\":\"cache_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":604800000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"},{\"duration_ms\":7776000000,\"kind\":\"duration\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854,\"min\":0}},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"duration_ms\":864000000,\"kind\":\"duration\"},\"description\":\"Keep temporary objects for this long.\",\"group\":\"storage\",\"key\":\"tmp_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":86400000,\"kind\":\"duration\"},{\"duration_ms\":864000000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"}],\"range\":{\"max\":9223372036854,\"min\":1}},{\"allows_unlimited\":true,\"apply\":\"live\",\"default_description\":\"10% of the drive, at most 4 GB\",\"description\":\"Keep logs up to this size.\",\"group\":\"storage\",\"key\":\"logs_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":1073741824,\"kind\":\"bytes\"},{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854775807,\"min\":0}},{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep logs for this long.\",\"group\":\"storage\",\"key\":\"logs_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":604800000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"},{\"duration_ms\":7776000000,\"kind\":\"duration\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854,\"min\":0}},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"boolean\":true,\"kind\":\"boolean\"},\"description\":\"Start a closed agent to answer a question.\",\"group\":\"messages\",\"key\":\"messages_start_questions\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"kind\":\"boolean\"},\"description\":\"Start a closed agent for a note.\",\"group\":\"messages\",\"key\":\"messages_start_notes\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"choices\":[\"1\",\"2\",\"4\"],\"default\":{\"choice\":\"1\",\"kind\":\"choice\"},\"description\":\"Limit each agent to this many starts each hour.\",\"group\":\"messages\",\"key\":\"messages_start_per_hour\",\"kind\":\"choice\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"choice\":\"1\",\"kind\":\"choice\"},{\"choice\":\"2\",\"kind\":\"choice\"},{\"choice\":\"4\",\"kind\":\"choice\"}]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"kind\":\"boolean\"},\"description\":\"Open the agent's app when it cannot start for a message.\",\"group\":\"messages\",\"key\":\"messages_start_open_app\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"boolean\":true,\"kind\":\"boolean\"},\"description\":\"Keep saved prompt data for faster replies.\",\"group\":\"models\",\"key\":\"prompt_cache_persist\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"bytes\":4294967296,\"kind\":\"bytes\"},\"description\":\"Keep saved prompt data up to this size.\",\"group\":\"models\",\"key\":\"prompt_cache_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":2147483648,\"kind\":\"bytes\"},{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":8589934592,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"}],\"range\":{\"max\":9223372036854775807,\"min\":1}},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"Context each conversation gets, for each local model.\",\"group\":\"models\",\"key\":\"model_context\",\"kind\":\"text_map\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"restart\",\"description\":\"Network job store address.\",\"group\":\"downloads\",\"key\":\"nas_store\",\"kind\":\"text\",\"lockable\":false,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"Download delegates that are switched off, with their reasons.\",\"group\":\"downloads\",\"key\":\"disabled_download_delegates\",\"kind\":\"text_map\",\"lockable\":false,\"lowest_location\":\"machine\",\"presets\":[]}]"
+const ConfigCatalogueJSON = "[{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep cached objects up to this size.\",\"group\":\"storage\",\"key\":\"cache_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"},{\"bytes\":68719476736,\"kind\":\"bytes\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854775807,\"min\":0}},{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep cached objects for this long.\",\"group\":\"storage\",\"key\":\"cache_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":604800000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"},{\"duration_ms\":7776000000,\"kind\":\"duration\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854,\"min\":0}},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"duration_ms\":864000000,\"kind\":\"duration\"},\"description\":\"Keep temporary objects for this long.\",\"group\":\"storage\",\"key\":\"tmp_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":86400000,\"kind\":\"duration\"},{\"duration_ms\":864000000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"}],\"range\":{\"max\":9223372036854,\"min\":1}},{\"allows_unlimited\":true,\"apply\":\"live\",\"default\":{\"kind\":\"unlimited\"},\"description\":\"Limit the space each app's stored content uses.\",\"group\":\"storage\",\"key\":\"storage_app_budget\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":1073741824,\"kind\":\"bytes\"},{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854775807,\"min\":1}},{\"allows_unlimited\":true,\"apply\":\"live\",\"default_description\":\"10% of the drive, at most 4 GB\",\"description\":\"Keep logs up to this size.\",\"group\":\"storage\",\"key\":\"logs_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":1073741824,\"kind\":\"bytes\"},{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854775807,\"min\":0}},{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep logs for this long.\",\"group\":\"storage\",\"key\":\"logs_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":604800000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"},{\"duration_ms\":7776000000,\"kind\":\"duration\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854,\"min\":0}},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"boolean\":true,\"kind\":\"boolean\"},\"description\":\"Start a closed agent to answer a question.\",\"group\":\"messages\",\"key\":\"messages_start_questions\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"kind\":\"boolean\"},\"description\":\"Start a closed agent for a note.\",\"group\":\"messages\",\"key\":\"messages_start_notes\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"choices\":[\"1\",\"2\",\"4\"],\"default\":{\"choice\":\"1\",\"kind\":\"choice\"},\"description\":\"Limit each agent to this many starts each hour.\",\"group\":\"messages\",\"key\":\"messages_start_per_hour\",\"kind\":\"choice\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"choice\":\"1\",\"kind\":\"choice\"},{\"choice\":\"2\",\"kind\":\"choice\"},{\"choice\":\"4\",\"kind\":\"choice\"}]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"kind\":\"boolean\"},\"description\":\"Open the agent's app when it cannot start for a message.\",\"group\":\"messages\",\"key\":\"messages_start_open_app\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"boolean\":true,\"kind\":\"boolean\"},\"description\":\"Keep saved prompt data for faster replies.\",\"group\":\"models\",\"key\":\"prompt_cache_persist\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"bytes\":4294967296,\"kind\":\"bytes\"},\"description\":\"Keep saved prompt data up to this size.\",\"group\":\"models\",\"key\":\"prompt_cache_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":2147483648,\"kind\":\"bytes\"},{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":8589934592,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"}],\"range\":{\"max\":9223372036854775807,\"min\":1}},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"A new value clears saved prompt data.\",\"group\":\"models\",\"key\":\"prompt_cache_clear\",\"kind\":\"text\",\"lockable\":false,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"Context each conversation gets, for each local model.\",\"group\":\"models\",\"key\":\"model_context\",\"kind\":\"text_map\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"restart\",\"deprecated\":\"Ignored since 0.9.0. The download archive folder is the network folder downloads use.\",\"description\":\"Network job store address.\",\"group\":\"downloads\",\"key\":\"nas_store\",\"kind\":\"text\",\"lockable\":false,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"Folder of the download archive, which downloads check first and keep a copy in.\",\"group\":\"downloads\",\"key\":\"download.archive_folder\",\"kind\":\"text\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"Download delegates that are switched off, with their reasons.\",\"group\":\"downloads\",\"key\":\"disabled_download_delegates\",\"kind\":\"text_map\",\"lockable\":false,\"lowest_location\":\"machine\",\"presets\":[]}]"
 
 func ValidateConfigValue(v *Value) error {
 	if v == nil || !((v.Kind.String() == "unlimited" || v.Kind.String() == "boolean" || v.Kind.String() == "integer" || v.Kind.String() == "bytes" || v.Kind.String() == "duration" || v.Kind.String() == "text" || v.Kind.String() == "choice" || v.Kind.String() == "text_list" || v.Kind.String() == "text_map") && (v.Kind.String() == "boolean" || !v.Boolean) && (v.Kind.String() == "integer" || v.Integer == 0) && (v.Kind.String() == "bytes" || v.Bytes == 0) && (v.Kind.String() == "duration" || v.DurationMs == 0) && (v.Kind.String() == "text" || v.Text == "") && (v.Kind.String() == "choice" || v.Choice == "") && (v.Kind.String() == "text_list" || len(v.TextList) == 0) && (v.Kind.String() == "text_map" || len(v.TextMap) == 0)) {
