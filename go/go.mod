@@ -12,4 +12,7 @@ require (
 
 require golang.org/x/sys v0.47.0
 
-require github.com/openabstractions/abstraction-facade/go-core v0.9.0
+require (
+	github.com/openabstractions/abstraction-facade/go-core v0.9.0
+	github.com/openabstractions/abstraction-rights/go/abstraction/rights/refusal v0.9.0
+)
