@@ -357,6 +357,16 @@
       "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$",
       "type": "string"
     },
+    "changed": {
+      "items": {
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9_.-]*$",
+        "type": "string"
+      },
+      "maxItems": 64,
+      "type": "array"
+    },
     "corrupt_offset": {
       "maximum": 262144,
       "minimum": 0,

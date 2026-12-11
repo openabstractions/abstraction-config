@@ -2,9 +2,7 @@
 
 *For Python applications.*
 
-Use this generated client with the Go Config service. The former handwritten
-`../python` local provider was retired from current 0.8 source and distribution;
-its old implementation remains in Git history.
+Use this generated client with the Go Config service.
 
 Install the runtime first: https://openabstractions.org/adopt.html
 
@@ -19,7 +17,7 @@ from abstraction.facade.client import Machine
 from abstraction.config import RunOverrides
 
 machine = Machine(timeout=2)
-reader = machine.resolve_config(scope=Scope.LOCAL)
+reader = machine.resolve_config_reader(scope=Scope.LOCAL)
 snapshot = reader.read(RunOverrides())
 print(snapshot.store, snapshot.origins.store.rung)
 editor = machine.resolve_config_editor(scope=Scope.LOCAL)
@@ -37,6 +35,8 @@ raise an error, and no local provider is selected automatically. Resolve returns
 a fixed endpoint with the Machine deadline/cancellation options. Repeat a later
 operation using a fresh budget when an explicit deadline has expired.
 
-The service preserves existing configuration records. User replacement compares
-the revision and writes only the user rung. Version 0.0.0 is development packaging
-metadata, with no published-release or native macOS claim.
+User replacement compares the revision and writes only the user rung. The
+package version 0.0.0 marks development packaging, with no published release
+or native macOS claim.
+The typed `@2` services resolve through `resolve_config_reader_v2`,
+`resolve_config_editor_v2` and `resolve_config_observer_v2`.

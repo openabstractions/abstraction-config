@@ -2,6 +2,32 @@
 
 Linked from [CONTRACT.md](CONTRACT.md)'s "Reading this page."
 
+## 2026-11-27: reader@2 and editor@2 serve an application's own settings
+
+A kept application's Panel manifest declares settings spelled
+`<application>.<setting>` ([CFG-S2], ruling 2026-11-27 panel-declarations).
+`Read(names)`, `ObserveKeys` and `ReplaceUser` serve them by name, and
+`Describe`, `Read()`, `ReadUser`'s entries and `Observe` keep the constant
+catalogue. No record or method changed. Operators read app keys under
+installation rules written on first read. The app's own reads wait for the
+rules written at Keep.
+
+## 2026-11-24: observer@2 gains ObserveKeys
+
+`observer@2` gains the method `ObserveKeys`, the `names` filter ruling 38
+places on a new method ([CFG-W19]). It shares `Observe`'s cursor. A caller
+facing an older runtime gets `unknown_method` and uses `Observe` filtered on
+`changed`. The model host's `model_context` watch is its first user.
+
+## 2026-11-24: observation names its mechanism and its changed keys
+
+`DescribeResult` gains the optional `mechanism` (`native`, `polled` or
+`none`), read from the running watch source ([CFG-W17]).
+`ConfigObservationV2` gains the optional `changed` key list ([CFG-W18]).
+Both are optional members of open records and add no method. The `names`
+filter on `Observe`, ruled on 2026-11-22, waits for a ruled method or
+service version: a published method keeps its arguments (DEF-V1).
+
 ## 2026-10-06: the job store leaves the home folder root
 
 The file job store's default moved from `~/.abstraction` to `job-store`

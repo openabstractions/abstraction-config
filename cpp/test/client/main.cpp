@@ -1,7 +1,4 @@
 #include <abstraction/config/client.hpp>
-#include <abstraction/logging/client.hpp>
-#include <abstraction/resource/client.hpp>
-#include <abstraction/router/client.hpp>
 #include <abstraction/facade/bootstrap.hpp>
 #include <abstraction/ipc/client.h>
 #include <iostream>
@@ -17,13 +14,9 @@ int main(int argc,char** argv){
    std::cout<<native<<"\n";return 0;
   }
   if(argc==3&&std::string(argv[1])=="--namespace"){std::cout<<abstraction::facade::bootstrap::endpoint(argv[2])<<"\n";return 0;}
-  const auto actual=abstraction::config::default_endpoint();
-  const char* explicit_endpoint=std::getenv("ABSTRACTION_CONFIG_ENDPOINT");
-  const auto expected=explicit_endpoint&&*explicit_endpoint?std::string(explicit_endpoint):abstraction::facade::bootstrap::installed_endpoint("config-v1");
-  if(actual!=expected)throw std::runtime_error("config default diverges from shared bootstrap");
-  if(abstraction::logging::default_endpoint()!=abstraction::facade::bootstrap::installed_endpoint("logging-v1"))throw std::runtime_error("logging default diverges");
-  if(abstraction::resource::client::default_endpoint()!=abstraction::facade::bootstrap::installed_endpoint("resource-table-v1"))throw std::runtime_error("resource default diverges");
-  if(abstraction::router::default_endpoint()!=abstraction::facade::bootstrap::installed_endpoint("router-v1"))throw std::runtime_error("router default diverges");
+  // The installed config endpoint the shared bootstrap names; clients take an
+  // endpoint and discover none.
+  const auto actual=abstraction::facade::bootstrap::installed_endpoint("config-v1");
   std::cout<<actual<<"\n";return 0;
  }catch(const std::exception&){std::cerr<<"namespace refused\n";return 23;}
 }

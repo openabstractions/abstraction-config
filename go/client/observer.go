@@ -5,7 +5,6 @@ import (
 	"errors"
 	wire "github.com/openabstractions/abstraction-config/go/abstraction/config"
 	"github.com/openabstractions/abstraction-identity/listen"
-	"time"
 	"unicode/utf8"
 )
 
@@ -17,29 +16,15 @@ type Observer struct {
 	initErr   error
 }
 
-func NewObserver(endpoint string) *Observer {
-	c := NewObserverWithTransport(listen.FrameClient{Endpoint: endpoint})
-	if endpoint == "" {
-		c.initErr = emptyEndpointError()
-	}
-	return c
-}
-
-// NewObserverWithTransport retains the caller's endpoint, server trust and waiting limits.
+// NewObserverWithTransport retains the caller's endpoint, server trust and
+// waiting limits. An observation's call limit covers its wait (CFG-W12); the
+// caller bounds the whole call with ctx.
 func NewObserverWithTransport(transport listen.FrameClient) *Observer {
-	c := &Observer{transport: transport.WithDefaults(DefaultTimeout, 1<<20)}
+	c := &Observer{transport: transport.WithDefaults(listen.DefaultFrameTimeout, 1<<20)}
 	if transport.Endpoint == "" && transport.Dialer == nil {
 		c.initErr = emptyEndpointError()
 	}
 	return c
-}
-func (c *Observer) WithTimeout(timeout time.Duration) (*Observer, error) {
-	if timeout <= 0 || timeout > 35*time.Second {
-		return nil, errors.New("config: timeout must be positive and at most 35 seconds")
-	}
-	copy := *c
-	copy.transport.Timeout = timeout
-	return &copy, nil
 }
 
 // ObserveContext uses explicit run overrides; changed overrides require an

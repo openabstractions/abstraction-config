@@ -114,7 +114,7 @@ func scenarios(t *testing.T) string {
 func build(t *testing.T) string {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "configdriver.exe")
-	cmd := exec.Command("go", "build", "-o", out, "./cmd/configdriver")
+	cmd := exec.Command("go", "build", "-buildvcs=false", "-o", out, "./cmd/configdriver")
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("the driver will not build, so the corpus judged nothing: %v\n%s", err, b)
 	}

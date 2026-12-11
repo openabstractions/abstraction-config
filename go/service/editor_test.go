@@ -38,7 +38,7 @@ func editorHost(t *testing.T, wrongUser bool) (*client.Editor, *client.Client) {
 			t.Error("editor did not stop")
 		}
 	})
-	return client.NewEditor(endpoint), client.New(endpoint)
+	return client.NewEditorWithTransport(listen.FrameClient{Endpoint: endpoint}), client.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
 }
 func TestUserEditorConcurrentReplacement(t *testing.T) {
 	requireProgramProof(t)
@@ -107,7 +107,7 @@ func TestUserEditorConcurrentReplacement(t *testing.T) {
 	if err != nil || stale.Outcome != wire.UserReplaceOutcomeConflict || stale.Snapshot.Revision != current.Revision {
 		t.Fatalf("stale %+v %v", stale, err)
 	}
-	merged, err := reader.ReadWithOverrides(wire.RunOverrides{Store: "caller-run"})
+	merged, err := reader.Read(wire.RunOverrides{Store: "caller-run"})
 	if err != nil || merged.Store != "caller-run" {
 		t.Fatalf("reader changed %+v %v", merged, err)
 	}

@@ -68,7 +68,7 @@ func ListenWithStore(endpoint string, store casapi.Store, userPath string) (*Hos
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Host{listener: listen.Sessions(listener, listen.SessionOptions{MaxSessions: 64}), owner: owner.Uid, userStore: store, userPath: userPath, ctx: ctx, cancel: cancel}, nil
+	return &Host{listener: listen.SessionsWithParkedWait(listener, listen.SessionOptions{MaxSessions: 64}), owner: owner.Uid, userStore: store, userPath: userPath, ctx: ctx, cancel: cancel}, nil
 }
 func (h *Host) Close() error {
 	var err error
@@ -119,14 +119,27 @@ func (h *Host) Serve(ctx context.Context) error {
 			if err == nil {
 				receiver := &receiver{host: h, call: call, ctx: requestContext}
 				typed := &typedReceiver{receiver: receiver}
+				observer := &wire.ConfigObserverV2Dispatcher{Handler: typed}
+				// A parked ObserveKeys (IPC-A5) waits on the caller's kept
+				// session with no end of its own (WATCH-W5).
+				observer.ParkedObserveKeys = func(_ context.Context, timeoutMs *int64) (wire.ConfigObserverV2, error) {
+					if _, err := call.AdmitParkedWait(h.ctx, timeoutMs, 0); err != nil {
+						return nil, err
+					}
+					return parkedReceiver(h, call), nil
+				}
 				var reply []byte
-				reply, err = wire.ServeEndpoint(call.Frame, "openabstractions", "",
-					&wire.ConfigReaderDispatcher{Handler: receiver},
-					&wire.ConfigEditorDispatcher{Handler: receiver},
-					&wire.ConfigObserverDispatcher{Handler: receiver},
-					&wire.ConfigReaderV2Dispatcher{Handler: typed},
-					&wire.ConfigEditorV2Dispatcher{Handler: typed},
-					&wire.ConfigObserverV2Dispatcher{Handler: typed})
+				if _, _, parked, perr := wire.ParkedServiceMethod(call.Frame); perr == nil && parked {
+					reply, err = observer.ExchangeFrameContext(requestContext, call.Frame)
+				} else {
+					reply, err = wire.ServeEndpoint(call.Frame, "openabstractions", "",
+						&wire.ConfigReaderDispatcher{Handler: receiver},
+						&wire.ConfigEditorDispatcher{Handler: receiver},
+						&wire.ConfigObserverDispatcher{Handler: receiver},
+						&wire.ConfigReaderV2Dispatcher{Handler: typed},
+						&wire.ConfigEditorV2Dispatcher{Handler: typed},
+						observer)
+				}
 				if err == nil {
 					err = call.Reply(reply)
 				}
@@ -142,6 +155,8 @@ type receiver struct {
 	host *Host
 	call *listen.FramedCall
 	ctx  context.Context
+	// parked is an admitted parked ObserveKeys on a kept local session.
+	parked bool
 }
 
 func (r *receiver) Read(overrides wire.RunOverrides) (wire.Snapshot, error) {
@@ -191,4 +206,10 @@ func (h *Host) authorizePeer(p *identity.Peer) error {
 	}
 
 	return nil
+}
+
+// parkedReceiver answers one admitted parked ObserveKeys under the host's
+// own lifetime; the session's close or an event ends its wait.
+func parkedReceiver(h *Host, call *listen.FramedCall) wire.ConfigObserverV2 {
+	return &typedReceiver{receiver: &receiver{host: h, call: call, ctx: h.ctx, parked: true}}
 }

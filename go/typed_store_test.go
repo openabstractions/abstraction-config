@@ -24,7 +24,7 @@ func typedEntry(t *testing.T, entries []wire.Entry, key string) wire.Entry {
 }
 
 func TestRetiredPromptCacheKeysPreserveStoredContent(t *testing.T) {
-	expected := []string{"cache_max_use", "cache_max_retention", "tmp_max_retention", "logs_max_use", "logs_max_retention", "messages_start_questions", "messages_start_notes", "messages_start_per_hour", "messages_start_open_app", "prompt_cache_persist", "prompt_cache_max_use", "model_context", "nas_store", "disabled_download_delegates"}
+	expected := []string{"cache_max_use", "cache_max_retention", "tmp_max_retention", "storage_app_budget", "logs_max_use", "logs_max_retention", "messages_start_questions", "messages_start_notes", "messages_start_per_hour", "messages_start_open_app", "prompt_cache_persist", "prompt_cache_max_use", "prompt_cache_clear", "model_context", "nas_store", "download.archive_folder", "disabled_download_delegates"}
 	descriptors := wire.ConfigKeyDescriptors()
 	if len(descriptors) != len(expected) {
 		t.Fatalf("catalogue size: %d", len(descriptors))
@@ -198,6 +198,39 @@ func TestTypedSourcesMachineLockProcessOverlayAndPending(t *testing.T) {
 	if entry := typedEntry(t, entries, "messages_start_questions"); !entry.Value.Boolean || entry.Origin.State == wire.KeyState("locked") {
 		t.Fatal("untrusted machine gained authority", entry)
 	}
+}
+
+func TestDownloadArchiveFolderHonorsMachineLock(t *testing.T) {
+	dir := t.TempDir()
+	user, machine := filepath.Join(dir, "user"), filepath.Join(dir, "machine")
+	const key = "download.archive_folder"
+	if err := os.WriteFile(machine, []byte(`{"download.archive_folder":"machine-archive"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sources := TypedSources{
+		UserStore:   casapi.BoundedFileStore{MaxBytes: MaxUserFileBytes},
+		UserPath:    user,
+		MachinePath: machine,
+	}
+	checkMachine := func(t *testing.T, shadowed int) {
+		t.Helper()
+		entries, err := sources.readKeysWithTrust(map[string]bool{key: true}, func(string) error { return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry := typedEntry(t, entries, key)
+		if entry.Value == nil || entry.Value.Text != "machine-archive" || entry.Origin.Location != wire.LocationMachine ||
+			entry.Origin.State != wire.KeyState("locked") || len(entry.Origin.Shadowed) != shadowed {
+			t.Fatalf("effective archive: %+v", entry)
+		}
+	}
+	t.Run("machine-only", func(t *testing.T) { checkMachine(t, 0) })
+	t.Run("machine-shadows-user", func(t *testing.T) {
+		if err := os.WriteFile(user, []byte(`{"download.archive_folder":"user-archive"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		checkMachine(t, 1)
+	})
 }
 
 func TestTypedStoredInvalidValueIsIgnored(t *testing.T) {

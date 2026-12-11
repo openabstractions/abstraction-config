@@ -3,74 +3,33 @@ package client
 import (
 	"context"
 	"errors"
-	"github.com/openabstractions/abstraction-facade/go-core/bootstrap"
 	"net"
-	"os"
-	"runtime"
 	"testing"
+
+	"github.com/openabstractions/abstraction-identity/listen"
 )
 
-func TestDefaultEndpointRefusesAmbientAndRetainsExplicitChoice(t *testing.T) {
-	t.Setenv("OA_TEST_ALLOW_INSTALLED_RUNTIME", "")
-	t.Setenv(EnvEndpoint, "")
-	if endpoint, err := checkedDefaultEndpoint(); endpoint != "" || !errors.Is(err, bootstrap.ErrNoTrustedInstallation) {
-		t.Fatalf("ambient endpoint: %q %v", endpoint, err)
-	}
-	if got := DefaultEndpoint(); got != "" {
-		t.Fatal("ambient address escaped refusal", got)
-	}
-	t.Setenv(EnvEndpoint, "explicit-owned-endpoint")
-	if got := DefaultEndpoint(); got != "explicit-owned-endpoint" {
-		t.Fatal(got)
-	}
-}
-func TestDiscoverRetainsDefaultRefusalBeforeIO(t *testing.T) {
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-		t.Skip("Unix socket default refusal; Windows SID and installed Mac naming have separate controls")
-	}
-	t.Setenv(EnvEndpoint, "")
-	base := t.TempDir()
-	if err := os.Chmod(base, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("XDG_RUNTIME_DIR", base)
-	if DefaultEndpoint() != "" {
-		t.Fatal("refused namespace returned a fallback")
-	}
-	c := Discover()
-	called := false
-	c.transport.Dialer = func(context.Context, string) (net.Conn, error) {
-		called = true
+// A client bound to no endpoint refuses every call before any I/O.
+func TestEmptyEndpointRefusesBeforeIO(t *testing.T) {
+	reader := NewWithTransport(listen.FrameClient{})
+	editor := NewEditorWithTransport(listen.FrameClient{})
+	observer := NewObserverWithTransport(listen.FrameClient{})
+	dialed := false
+	dial := func(context.Context, string) (net.Conn, error) {
+		dialed = true
 		return nil, errors.New("unexpected dial")
 	}
-	if err := os.Chmod(base, 0o700); err != nil {
-		t.Fatal(err)
+	reader.transport.Dialer, editor.transport.Dialer, observer.transport.Dialer = dial, dial, dial
+	if _, err := reader.Read(RunOverrides{}); err == nil {
+		t.Fatal("reader read without an endpoint")
 	}
-	_, err := c.Read()
-	if err == nil || called {
-		t.Fatalf("lost resolution error or dialed: %v %v", err, called)
+	if _, err := editor.ReadUser(); err == nil {
+		t.Fatal("editor read without an endpoint")
 	}
-}
-
-func TestTypedClientsRetainDefaultRefusal(t *testing.T) {
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-		t.Skip("Unix namespace receiving")
+	if _, err := observer.ObserveContext(context.Background(), RunOverrides{}, "", 0); err == nil {
+		t.Fatal("observer observed without an endpoint")
 	}
-	t.Setenv(EnvEndpoint, "")
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("XDG_RUNTIME_DIR", dir)
-	editor := NewEditor(DefaultEndpoint())
-	observer := NewObserver(DefaultEndpoint())
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := editor.ReadUser(); !errors.Is(err, bootstrap.ErrNoTrustedInstallation) {
-		t.Fatal("editor lost default refusal")
-	}
-	if _, err := observer.ObserveContext(context.Background(), RunOverrides{}, "", 0); !errors.Is(err, bootstrap.ErrNoTrustedInstallation) {
-		t.Fatal("observer lost default refusal")
+	if dialed {
+		t.Fatal("a client without an endpoint dialed")
 	}
 }

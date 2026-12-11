@@ -1,7 +1,6 @@
 package config
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"sync"
@@ -17,9 +16,11 @@ import (
 // because this layer knows it happened. It reaches only this process.
 //
 // A file changed by anything else — a text editor, an installer, another
-// machine writing to a share — is noticed by the platform's own directory
-// notification, which says that something moved and not what. The service
-// rereads its bounded storage after either signal.
+// machine writing to a share — is noticed by the shared directory source:
+// the platform's own notification for a local folder, and a listing read
+// every second for a folder on a remote or FUSE filesystem (WATCH-S2). It
+// says that something moved and not what. The service rereads its bounded
+// storage after either signal.
 
 // settle is how long the directory must be still before a change is reported.
 // A text editor writing a file produces several events and a subscriber wants
@@ -73,16 +74,15 @@ func watchable() []string {
 type InvalidationSubscription struct {
 	changes chan struct{}
 	done    chan struct{}
-	cancel  context.CancelFunc
-	stop    func()
-	cause   func() error
+	source  *watch.DirSource
 	once    sync.Once
 	mu      sync.Mutex
 	closed  bool
 }
 
-// WatchInvalidations reuses native directory notification and edit announcements.
-// It refuses an unavailable native mechanism; it never installs a polling fallback.
+// WatchInvalidations reuses the shared directory source and edit announcements.
+// The source polls a folder on a remote or FUSE filesystem, and every folder on
+// a platform without directory notification, and declares it (WATCH-S2, CFG-W1).
 func WatchInvalidations() (*InvalidationSubscription, error) {
 	var files []string
 	for _, s := range searchPaths() {
@@ -91,22 +91,21 @@ func WatchInvalidations() (*InvalidationSubscription, error) {
 	return watchDirs(watchable(), files)
 }
 
-// WatchFile reports possible changes of one configuration file, through
-// native notification on its directory and this process's edit announcements.
+// WatchFile reports possible changes of one configuration file, through the
+// shared directory source on its directory and this process's edit announcements.
 // The directory must exist; its owner creates it before watching.
 func WatchFile(path string) (*InvalidationSubscription, error) {
 	return watchDirs([]string{filepath.Dir(path)}, []string{path})
 }
 
-// watchDirs watches dirs and, where the notifier needs it for in-place
-// writes (kqueue), the named files inside them.
+// watchDirs watches dirs through the shared debounced directory source and
+// joins its settled changes with this process's edit announcements.
 func watchDirs(dirs, files []string) (*InvalidationSubscription, error) {
-	events, stop, cause, e := watch.Dirs(dirs, files)
+	source, e := watch.NewDirSource(dirs, files, settle)
 	if e != nil {
 		return nil, e
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	s := &InvalidationSubscription{changes: make(chan struct{}, 1), done: make(chan struct{}), cancel: cancel, stop: stop, cause: cause}
+	s := &InvalidationSubscription{changes: make(chan struct{}, 1), done: make(chan struct{}), source: source}
 	live.mu.Lock()
 	if live.invalidations == nil {
 		live.invalidations = map[*InvalidationSubscription]bool{}
@@ -116,7 +115,9 @@ func watchDirs(dirs, files []string) (*InvalidationSubscription, error) {
 	go func() {
 		defer close(s.done)
 		defer func() { s.mu.Lock(); s.closed = true; close(s.changes); s.mu.Unlock() }()
-		watch.Settle(ctx, events, settle, s.signal)
+		for range source.Changes() {
+			s.signal()
+		}
 	}()
 	return s, nil
 }
@@ -124,7 +125,12 @@ func (s *InvalidationSubscription) Changes() <-chan struct{} { return s.changes 
 
 // Err is why Changes closed: nil after Close, otherwise the native source's
 // cause, such as a watched directory that was deleted or moved.
-func (s *InvalidationSubscription) Err() error { return s.cause() }
+func (s *InvalidationSubscription) Err() error { return s.source.Err() }
+
+// Mechanism is how the directory source learns of change: native for a local
+// folder where the platform notifies, polled for a remote or FUSE folder
+// (WATCH-S1, WATCH-S2, CFG-W1).
+func (s *InvalidationSubscription) Mechanism() watch.Mechanism { return s.source.Mechanism() }
 func (s *InvalidationSubscription) signal() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -141,8 +147,7 @@ func (s *InvalidationSubscription) Close() error {
 		live.mu.Lock()
 		delete(live.invalidations, s)
 		live.mu.Unlock()
-		s.cancel()
-		s.stop()
+		s.source.Close()
 		<-s.done
 	})
 	return nil

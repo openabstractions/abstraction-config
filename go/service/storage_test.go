@@ -57,7 +57,7 @@ func TestSelectedCASReaderEditorAndAuthorization(t *testing.T) {
 				t.Fatal("service drain timeout")
 			}
 		}
-		return client.NewEditor(endpoint), client.New(endpoint), stop
+		return client.NewEditorWithTransport(listen.FrameClient{Endpoint: endpoint}), client.NewWithTransport(listen.FrameClient{Endpoint: endpoint}), stop
 	}
 	var revision string
 	func() {
@@ -75,12 +75,12 @@ func TestSelectedCASReaderEditorAndAuthorization(t *testing.T) {
 			t.Fatal(replacement, e)
 		}
 		revision = replacement.Snapshot.Revision
-		got, e := reader.Read()
+		got, e := reader.Read(wire.RunOverrides{})
 		if e != nil || got.Store != "selected" || got.Origins.Store.Rung != config.User || got.Origins.Store.Path != path {
 			t.Fatal(got, e)
 		}
 		store.fail.Store(true)
-		if _, e = reader.Read(); e == nil {
+		if _, e = reader.Read(wire.RunOverrides{}); e == nil {
 			t.Fatal("backend failure silently substituted other file")
 		}
 		if _, e = editor.ReadUser(); e == nil {
@@ -103,7 +103,7 @@ func TestSelectedCASReaderEditorAndAuthorization(t *testing.T) {
 		if _, e := editor.ReadUser(); e == nil {
 			t.Fatal("denied editor")
 		}
-		if _, e := reader.Read(); e == nil {
+		if _, e := reader.Read(wire.RunOverrides{}); e == nil {
 			t.Fatal("denied reader")
 		}
 		if store.reads.Load() != before {
@@ -124,7 +124,7 @@ func TestReadLoaderErrorDoesNotExposePartialSettings(t *testing.T) {
 			return config.Config{NASStore: "PARTIAL-MUST-NOT-ESCAPE", Store: "PARTIAL-MUST-NOT-ESCAPE"}, sentinel
 		}
 	})
-	got, err := reader.ReadWithOverrides(wire.RunOverrides{NasStore: "RUN-MUST-NOT-ESCAPE"})
+	got, err := reader.Read(wire.RunOverrides{NasStore: "RUN-MUST-NOT-ESCAPE"})
 	var refusal *wire.ServiceError
 	if !errors.As(err, &refusal) || refusal.Code != "storage_unavailable" || !reflect.DeepEqual(got, wire.Snapshot{}) {
 		t.Fatalf("loader failure = %+v, %v", got, err)

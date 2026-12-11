@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"sort"
 
 	casapi "github.com/openabstractions/abstraction-cas/go/api"
 	wire "github.com/openabstractions/abstraction-config/go/abstraction/config"
@@ -19,6 +20,9 @@ type TypedSources struct {
 	UserPath, MachinePath string
 	DynamicDefault        func(string) (*wire.Value, error)
 	RestartValues         map[string]*wire.Value
+	// Lookup supplies keys beyond the constant catalogue. A named read and an
+	// edit serve such a key; a read of the whole catalogue never lists one.
+	Lookup KeyLookup
 }
 
 type TypedSnapshot struct {
@@ -27,9 +31,6 @@ type TypedSnapshot struct {
 	IgnoredOmitted int64
 }
 
-func (s TypedSources) machineFields() (map[string]json.RawMessage, error) {
-	return s.machineFieldsWithTrust(trusted)
-}
 func (s TypedSources) machineFieldsWithTrust(checkTrust func(string) error) (map[string]json.RawMessage, error) {
 	record, err := s.machineRecordWithTrust(checkTrust)
 	return record.Fields, err
@@ -59,7 +60,8 @@ func (s TypedSources) Read() ([]wire.Entry, error) {
 }
 
 // ReadKeys avoids invoking dynamic defaults for keys the caller did not ask for.
-// A nil names set selects the complete catalogue.
+// A nil names set selects the complete catalogue. A named key the Lookup
+// supplies follows the catalogue's entries, in key order.
 func (s TypedSources) ReadKeys(names map[string]bool) ([]wire.Entry, error) {
 	return s.readKeysWithTrust(names, trusted)
 }
@@ -84,18 +86,16 @@ func (s TypedSources) readSnapshotWithTrust(names map[string]bool, checkTrust fu
 		return TypedSnapshot{}, recordSource(err, wire.LocationMachine, s.MachinePath)
 	}
 	userFields, machineFields := userRecord.Fields, machineRecord.Fields
-	entries := make([]wire.Entry, 0, len(wire.ConfigKeyDescriptors()))
-	for _, d := range wire.ConfigKeyDescriptors() {
-		if names != nil && !names[d.Key] {
-			continue
-		}
+	selected := s.selectedDescriptors(names)
+	entries := make([]wire.Entry, 0, len(selected))
+	for _, d := range selected {
 		e := wire.Entry{Key: d.Key, Value: d.Default, Origin: wire.KeyOrigin{State: wire.KeyState("default")}}
 		machine, hasMachine := machineFields[storageKey(d.Key)]
 		user, hasUser := userFields[storageKey(d.Key)]
 		var machineValue *wire.Value
 		var machineErr error
 		if hasMachine {
-			machineValue, machineErr = decodeSetting(d.Key, machine)
+			machineValue, machineErr = decodeDescriptor(d, d.Key, machine)
 		}
 		machineLocked := hasMachine && machineErr == nil && d.Lockable
 		var selected json.RawMessage
@@ -119,7 +119,7 @@ func (s TypedSources) readSnapshotWithTrust(names map[string]bool, checkTrust fu
 			e.Origin = origin
 		}
 		if selected != nil {
-			value, decodeErr := decodeSetting(d.Key, selected)
+			value, decodeErr := decodeDescriptor(d, d.Key, selected)
 			if decodeErr != nil {
 				e.Value = d.Default
 				e.Origin.State = wire.KeyState("ignored")
@@ -139,7 +139,7 @@ func (s TypedSources) readSnapshotWithTrust(names map[string]bool, checkTrust fu
 			if e.Value == nil {
 				return TypedSnapshot{}, errors.New("config: dynamic default unavailable: " + d.Key)
 			}
-			if err := ValidateSetting(d.Key, e.Value); err != nil {
+			if err := validateDescriptor(d, d.Key, e.Value); err != nil {
 				return TypedSnapshot{}, err
 			}
 		}
@@ -151,8 +151,51 @@ func (s TypedSources) readSnapshotWithTrust(names map[string]bool, checkTrust fu
 		}
 		entries = append(entries, e)
 	}
-	ignored, omitted := ignoredStoredFields(sourcedRecord{userRecord, wire.ConfigSource{Location: wire.LocationUser, Path: s.UserPath}}, sourcedRecord{machineRecord, wire.ConfigSource{Location: wire.LocationMachine, Path: s.MachinePath}})
+	ignored, omitted := ignoredStoredFields(s.knownStoredName, sourcedRecord{userRecord, wire.ConfigSource{Location: wire.LocationUser, Path: s.UserPath}}, sourcedRecord{machineRecord, wire.ConfigSource{Location: wire.LocationMachine, Path: s.MachinePath}})
 	return TypedSnapshot{Entries: entries, IgnoredFields: ignored, IgnoredOmitted: omitted}, nil
+}
+
+// selectedDescriptors is the catalogue, or its named keys, followed by the
+// named keys the Lookup supplies in key order.
+func (s TypedSources) selectedDescriptors(names map[string]bool) []wire.KeyDescriptor {
+	catalogue := wire.ConfigKeyDescriptors()
+	out := make([]wire.KeyDescriptor, 0, len(catalogue))
+	known := map[string]bool{}
+	for _, d := range catalogue {
+		known[d.Key] = true
+		if names == nil || names[d.Key] {
+			out = append(out, d)
+		}
+	}
+	if s.Lookup == nil {
+		return out
+	}
+	extra := make([]string, 0, len(names))
+	for name, asked := range names {
+		if asked && !known[name] {
+			extra = append(extra, name)
+		}
+	}
+	sort.Strings(extra)
+	for _, name := range extra {
+		if d, ok := s.Lookup.Descriptor(name); ok {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// knownStoredName reports a stored member this read resolves: a catalogue
+// member, or one the Lookup supplies. Every other member is diagnosed.
+func (s TypedSources) knownStoredName(name string, catalogue map[string]wire.KeyDescriptor) bool {
+	if knownStoredName(name, catalogue) {
+		return true
+	}
+	if s.Lookup == nil || storageKey(name) != name || catalogueKey(name) != name {
+		return false
+	}
+	_, ok := s.Lookup.Descriptor(name)
+	return ok
 }
 
 func recordSource(err error, location wire.Location, path string) error {
@@ -168,7 +211,10 @@ func recordSource(err error, location wire.Location, path string) error {
 // CheckChanges validates the whole batch against the current trusted machine
 // rung before any user CAS write. It never silently edits a locked setting.
 func (s TypedSources) CheckChanges(changes []wire.Change) error {
-	machine, err := s.machineFields()
+	return s.checkChangesWithTrust(changes, trusted)
+}
+func (s TypedSources) checkChangesWithTrust(changes []wire.Change, checkTrust func(string) error) error {
+	machine, err := s.machineFieldsWithTrust(checkTrust)
 	if err != nil {
 		return err
 	}
@@ -178,11 +224,12 @@ func (s TypedSources) CheckChanges(changes []wire.Change) error {
 			return &KeyError{c.Key, "duplicate_key"}
 		}
 		seen[c.Key] = true
-		if err := ValidateSetting(c.Key, c.Set); err != nil {
+		if err := s.Lookup.validate(c.Key, c.Set); err != nil {
 			return err
 		}
-		if raw, set := machine[storageKey(c.Key)]; set && descriptors()[c.Key].Lockable {
-			if _, err := decodeSetting(c.Key, raw); err == nil {
+		d, _ := s.Lookup.Descriptor(c.Key)
+		if raw, set := machine[storageKey(c.Key)]; set && d.Lockable {
+			if _, err := decodeDescriptor(d, c.Key, raw); err == nil {
 				return &KeyError{c.Key, "locked:machine"}
 			}
 		}

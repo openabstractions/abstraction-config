@@ -254,15 +254,6 @@ func loadWithSources(store casapi.Store, path, machinePath string, trust func(st
 	return applyEnvironment(merge(machine, user), func(name string) string { return overrides[name] }), nil
 }
 
-// Validate the original strings before encoding/json can replace unsupported
-// UTF-8 or unpaired UTF-16 escapes. Record field names are exact and unique.
-func strictUserFields(data []byte) (map[string]json.RawMessage, error) {
-	if err := strictJSONStrings(data); err != nil {
-		return nil, err
-	}
-	return rawUserFields(data)
-}
-
 func strictJSONStrings(data []byte) error {
 	bad := errors.New("config: unsupported user record")
 	if !utf8.Valid(data) {

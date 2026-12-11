@@ -50,13 +50,47 @@ func catalogueKey(key string) string {
 	return key
 }
 
+// KeyLookup supplies the descriptor of a key beyond the constant catalogue:
+// an application's own setting, spelled <application>.<setting>, that a kept
+// registration declares. It answers false for every other key.
+type KeyLookup func(key string) (wire.KeyDescriptor, bool)
+
+// Descriptor resolves key against the constant catalogue first and then
+// against the lookup. A catalogue key always wins. A looked-up descriptor
+// serves only when it names key, carries a valid default, applies live and
+// admits no unlimited value or dynamic default.
+func (l KeyLookup) Descriptor(key string) (wire.KeyDescriptor, bool) {
+	if d, ok := descriptors()[key]; ok {
+		return d, true
+	}
+	if l == nil {
+		return wire.KeyDescriptor{}, false
+	}
+	d, ok := l(key)
+	if !ok || d.Key != key || d.Default == nil || d.AllowsUnlimited || d.DefaultDescription != "" || d.Apply != wire.ApplyModeLive {
+		return wire.KeyDescriptor{}, false
+	}
+	if validateDescriptor(d, key, d.Default) != nil {
+		return wire.KeyDescriptor{}, false
+	}
+	return d, true
+}
+
 // ValidateSetting applies the definition-owned descriptor after structural wire
 // validation. It is also used for stored values, never only for client writes.
 func ValidateSetting(key string, value *wire.Value) error {
-	d, ok := descriptors()[key]
+	return KeyLookup(nil).validate(key, value)
+}
+
+func (l KeyLookup) validate(key string, value *wire.Value) error {
+	d, ok := l.Descriptor(key)
 	if !ok {
 		return &KeyError{key, "unknown_key"}
 	}
+	return validateDescriptor(d, key, value)
+}
+
+func validateDescriptor(d wire.KeyDescriptor, key string, value *wire.Value) error {
 	if value == nil {
 		return nil
 	}
@@ -104,10 +138,18 @@ func ValidateSetting(key string, value *wire.Value) error {
 }
 
 func decodeSetting(key string, data json.RawMessage) (*wire.Value, error) {
-	d, ok := descriptors()[key]
+	return KeyLookup(nil).decode(key, data)
+}
+
+func (l KeyLookup) decode(key string, data json.RawMessage) (*wire.Value, error) {
+	d, ok := l.Descriptor(key)
 	if !ok {
 		return nil, &KeyError{key, "unknown_key"}
 	}
+	return decodeDescriptor(d, key, data)
+}
+
+func decodeDescriptor(d wire.KeyDescriptor, key string, data json.RawMessage) (*wire.Value, error) {
 	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
 		return nil, &KeyError{key, "invalid_value"}
 	}
@@ -184,14 +226,18 @@ func decodeSetting(key string, data json.RawMessage) (*wire.Value, error) {
 			}
 		}
 	}
-	if err := ValidateSetting(key, v); err != nil {
+	if err := validateDescriptor(d, key, v); err != nil {
 		return nil, err
 	}
 	return v, nil
 }
 
 func encodeSetting(key string, value *wire.Value) (json.RawMessage, error) {
-	if err := ValidateSetting(key, value); err != nil {
+	return KeyLookup(nil).encode(key, value)
+}
+
+func (l KeyLookup) encode(key string, value *wire.Value) (json.RawMessage, error) {
+	if err := l.validate(key, value); err != nil {
 		return nil, err
 	}
 	if value.Kind == wire.ValueKindUnlimited {
@@ -333,6 +379,16 @@ func ReadTypedUserStore(store casapi.Store, path string) (wire.UserSnapshotV2, e
 // ReplaceTypedUserStore edits this same CAS record atomically. An absent Set
 // removes the field, and a conflict returns the current normalized snapshot.
 func ReplaceTypedUserStore(store casapi.Store, path, expected string, changes []wire.Change) (wire.UserSnapshotV2, bool, error) {
+	return TypedSources{UserStore: store, UserPath: path}.ReplaceUser(expected, changes)
+}
+
+// ReplaceUser is ReplaceTypedUserStore over the sources' user record. A change
+// may name a key the sources' Lookup supplies; it is validated against that
+// descriptor and stored like a catalogue key. The snapshot and its revision
+// stay those of the catalogue: the revision hashes every other member's
+// bytes as they are stored.
+func (s TypedSources) ReplaceUser(expected string, changes []wire.Change) (wire.UserSnapshotV2, bool, error) {
+	store, path := s.UserStore, s.UserPath
 	if len(changes) > 16 {
 		return wire.UserSnapshotV2{}, false, errors.New("config: too many changes")
 	}
@@ -342,7 +398,7 @@ func ReplaceTypedUserStore(store casapi.Store, path, expected string, changes []
 			return wire.UserSnapshotV2{}, false, &KeyError{c.Key, "duplicate_key"}
 		}
 		seen[c.Key] = true
-		if err := ValidateSetting(c.Key, c.Set); err != nil {
+		if err := s.Lookup.validate(c.Key, c.Set); err != nil {
 			return wire.UserSnapshotV2{}, false, err
 		}
 	}
@@ -365,11 +421,13 @@ func ReplaceTypedUserStore(store casapi.Store, path, expected string, changes []
 		}
 		for _, c := range changes {
 			key := storageKey(c.Key)
+			// A changed member is written anew, never spliced from its old bytes.
+			delete(record.Members, key)
 			if c.Set == nil {
 				delete(fields, key)
 				continue
 			}
-			fields[key], err = encodeSetting(c.Key, c.Set)
+			fields[key], err = s.Lookup.encode(c.Key, c.Set)
 			if err != nil {
 				return wire.UserSnapshotV2{}, false, err
 			}

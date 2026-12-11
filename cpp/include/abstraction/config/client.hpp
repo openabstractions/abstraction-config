@@ -1,28 +1,17 @@
 #pragma once
 #include <abstraction/config/rec.h>
 #include <abstraction/ipc/frame.hpp>
-#include <abstraction/facade/bootstrap.hpp>
-#include <cstdlib>
 #include <optional>
 namespace abstraction::config {
-inline std::string default_endpoint() {
- if(const char* value=std::getenv("ABSTRACTION_CONFIG_ENDPOINT")){if(*value)return value;}
- return abstraction::facade::bootstrap::installed_endpoint("config-v1");
-}
 // Read-only capability client. Never reads configuration files or starts a provider.
+// Resolve a reader or deliberately supply its endpoint before constructing it.
 class Client {
 public:
- explicit Client(std::string endpoint=default_endpoint()):endpoint_(std::move(endpoint)){}
+ explicit Client(std::string endpoint):endpoint_(std::move(endpoint)){}
  // Explicit operation scope; copies retain the same absolute deadline.
  Client(std::string endpoint, ipc::Deadline deadline):endpoint_(std::move(endpoint)),deadline_(deadline){}
- Snapshot read()const {
-  const auto value=[](const char* name){const char* p=std::getenv(name);return std::string(p?p:"");};
-  RunOverrides overrides;
-  overrides.nas_store=value("ABSTRACTION_NAS_STORE");overrides.store=value("ABSTRACTION_STORE");
-  overrides.log_sink=value("ABSTRACTION_LOG");overrides.log_service=value("ABSTRACTION_LOG_SERVICE");
-  return read_with_overrides(overrides);
- }
- Snapshot read_with_overrides(const RunOverrides& overrides)const {
+ // The effective snapshot with the caller's explicit run overrides.
+ Snapshot read(const RunOverrides& overrides)const {
   auto transport=deadline_?ipc::FrameTransport(endpoint_,*deadline_,ipc::kDefaultMaxFrame)
                           :ipc::FrameTransport(endpoint_,2000,ipc::kDefaultMaxFrame);
   transport = transport.with_cancellation(cancellation_).with_server_expectation(server_);

@@ -69,20 +69,37 @@ func (r *receiver) ReadUser() (wire.UserSnapshot, error) {
 	return userWire(s), nil
 }
 func (r *receiver) ReplaceUser(expected string, values wire.UserSettings) (wire.UserReplaceResult, error) {
-	if err := r.authorize(); err != nil {
+	peer, err := r.call.Peer()
+	if err != nil {
+		return wire.UserReplaceResult{}, &wire.ServiceError{Code: "caller_unavailable", Message: "caller identity could not be rechecked"}
+	}
+	return r.host.replaceUser(r.ctx, peer, expected, values)
+}
+
+// boxedEditor reports whether p runs inside an OA box (identity ID-O1). A
+// replacement edits the person's own settings, an operator's act, and a box
+// is never an actor (rights RIGHTS-B1, box admission ruling §3 condition 2):
+// both editors refuse it whatever user.replace rules name. The settings also
+// name the job store, log file and log service that programs outside the box
+// open (§3 condition 3).
+func boxedEditor(p *identity.Peer) bool {
+	_, boxed := identity.BoxSubjectOf(p)
+	return boxed
+}
+
+func (h *Host) replaceUser(ctx context.Context, peer *identity.Peer, expected string, values wire.UserSettings) (wire.UserReplaceResult, error) {
+	if err := h.authorizePeer(peer); err != nil {
 		return wire.UserReplaceResult{}, err
 	}
 	if expected == "" {
 		return wire.UserReplaceResult{}, &wire.ServiceError{Code: "invalid_revision", Message: "expected revision required"}
 	}
-	if policy := r.host.editPolicy; policy != nil {
-		ctx := r.ctx
+	if boxedEditor(peer) {
+		return refusedReplace(wire.UserReplaceOutcomeForbidden), nil
+	}
+	if policy := h.editPolicy; policy != nil {
 		if ctx == nil {
 			ctx = context.Background()
-		}
-		peer, err := r.call.Peer()
-		if err != nil {
-			return wire.UserReplaceResult{}, &wire.ServiceError{Code: "caller_unavailable", Message: "caller identity could not be rechecked"}
 		}
 		if err := policy(ctx, peer); err != nil {
 			if ctx.Err() != nil || errors.Is(err, ErrEditPolicyUnavailable) {
@@ -94,7 +111,7 @@ func (r *receiver) ReplaceUser(expected string, values wire.UserSettings) (wire.
 			return refusedReplace(wire.UserReplaceOutcomeUnavailable), nil
 		}
 	}
-	s, applied, err := config.ReplaceUserStore(r.host.userStore, r.host.userPath, expected, config.Config{NASStore: values.NasStore, Store: values.Store, LogSink: values.LogSink, LogService: values.LogService, Off: values.Off})
+	s, applied, err := config.ReplaceUserStore(h.userStore, h.userPath, expected, config.Config{NASStore: values.NasStore, Store: values.Store, LogSink: values.LogSink, LogService: values.LogService, Off: values.Off})
 	if err != nil {
 		return wire.UserReplaceResult{}, &wire.ServiceError{Code: "storage_unavailable", Message: "user configuration could not be replaced"}
 	}

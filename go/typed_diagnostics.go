@@ -49,14 +49,15 @@ type sourcedRecord struct {
 	source wire.ConfigSource
 }
 
-func ignoredStoredFields(records ...sourcedRecord) ([]wire.IgnoredField, int64) {
+// ignoredStoredFields diagnoses each member known does not resolve.
+func ignoredStoredFields(known func(string, map[string]wire.KeyDescriptor) bool, records ...sourcedRecord) ([]wire.IgnoredField, int64) {
 	catalogue := descriptors()
 	var fields []wire.IgnoredField
 	var omitted int64
 	for _, record := range records {
 		names := make([]string, 0, len(record.Fields))
 		for name := range record.Fields {
-			if !knownStoredName(name, catalogue) {
+			if !known(name, catalogue) {
 				names = append(names, name)
 			}
 		}

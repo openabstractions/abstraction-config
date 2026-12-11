@@ -5,7 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"slices"
+	"strings"
+	"sync"
 
 	config "github.com/openabstractions/abstraction-config/go"
 	wire "github.com/openabstractions/abstraction-config/go/abstraction/config"
@@ -56,6 +59,14 @@ type TypedOptions struct {
 	RestartValues  map[string]*wire.Value
 	// RestartState receives values only after the native consumer admits them.
 	RestartState *RestartState
+	// KeyLookup supplies the descriptor of a key beyond the constant
+	// catalogue: an application's own setting that a kept, enabled
+	// registration declares (ruling 2026-11-27 panel-declarations, ruling 1).
+	// Read(names), ObserveKeys and ReplaceUser serve such a key by name.
+	// Describe, Read with no names, ReadUser's entries and Observe serve the
+	// catalogue alone. A catalogue key equal to a supplied key wins. Nil
+	// supplies none.
+	KeyLookup func(context.Context, string) (wire.KeyDescriptor, bool)
 }
 
 func (h *Host) EnableTypedConfig(options TypedOptions) error {
@@ -68,7 +79,7 @@ func (h *Host) EnableTypedConfig(options TypedOptions) error {
 	return nil
 }
 
-func (h *Host) typedSources() config.TypedSources {
+func (h *Host) typedSources(ctx context.Context) config.TypedSources {
 	machine := config.MachinePath()
 	if h.withoutMachine {
 		machine = ""
@@ -77,7 +88,53 @@ func (h *Host) typedSources() config.TypedSources {
 	if h.typedOptions.RestartState != nil {
 		values, _ = h.typedOptions.RestartState.snapshot()
 	}
-	return config.TypedSources{UserStore: h.userStore, UserPath: h.userPath, MachinePath: machine, DynamicDefault: h.typedOptions.DynamicDefault, RestartValues: values}
+	sources := config.TypedSources{UserStore: h.userStore, UserPath: h.userPath, MachinePath: machine, DynamicDefault: h.typedOptions.DynamicDefault, RestartValues: values}
+	if lookup := h.typedOptions.KeyLookup; lookup != nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		sources.Lookup = func(key string) (wire.KeyDescriptor, bool) { return lookup(ctx, key) }
+	}
+	return sources
+}
+
+// catalogueCollisions holds each dotted catalogue key whose lookup this
+// process has made once, so a collision writes one log line.
+var catalogueCollisions sync.Map
+
+// knownKeys is the set of names this request serves: the catalogue's, and
+// the names the lookup supplies. A catalogue key that the lookup also
+// supplies stays the catalogue's, with one log line per process.
+func (h *Host) knownKeys(ctx context.Context, names []string) map[string]bool {
+	catalogue := map[string]bool{}
+	for _, key := range catalogueKeys() {
+		catalogue[key] = true
+	}
+	lookup := h.typedOptions.KeyLookup
+	known := map[string]bool{}
+	for _, name := range names {
+		if catalogue[name] {
+			known[name] = true
+			if lookup != nil && strings.Contains(name, ".") {
+				if _, checked := catalogueCollisions.LoadOrStore(name, true); !checked {
+					if ctx == nil {
+						ctx = context.Background()
+					}
+					if _, declared := lookup(ctx, name); declared {
+						slog.Warn("config: a catalogue key that an application also declares; the catalogue's descriptor serves it", "key", name)
+					}
+				}
+			}
+			continue
+		}
+		if lookup == nil || known[name] {
+			continue
+		}
+		if _, ok := h.typedSources(ctx).Lookup.Descriptor(name); ok {
+			known[name] = true
+		}
+	}
+	return known
 }
 
 type typedReceiver struct{ *receiver }
@@ -186,30 +243,61 @@ func (r *typedReceiver) Read(names []string) (wire.ReadResult, error) {
 	if len(names) == 0 {
 		names = catalogueKeys()
 	}
+	known, pre, err := r.decideThenLookUp(names)
+	if err != nil {
+		return wire.ReadResult{Outcome: wire.ReadOutcomeUnavailable, Entries: []wire.Entry{}}, nil
+	}
+	result, _ := r.readDecided(names, known, pre, false)
+	return result, nil
+}
+
+// decideThenLookUp decides the caller's read of every catalogue key and every
+// other named key before the lookup reads a registration: a caller learns
+// whether a key beyond the catalogue is declared only for a key it may read,
+// and a refused caller costs the lookup nothing. A refused name beyond the
+// catalogue reads not_granted whether or not it is declared. An undotted name
+// beyond the catalogue reads unknown_key.
+func (r *typedReceiver) decideThenLookUp(names []string) (map[string]bool, keyDecisions, error) {
+	catalogue := map[string]bool{}
+	for _, key := range catalogueKeys() {
+		catalogue[key] = true
+	}
 	var asked []string
 	for _, key := range names {
-		if slices.Contains(catalogueKeys(), key) {
+		// A key beyond the catalogue is an application's <name>.<setting>.
+		if (catalogue[key] || r.host.typedOptions.KeyLookup != nil && strings.Contains(key, ".")) && !slices.Contains(asked, key) {
 			asked = append(asked, key)
 		}
 	}
 	pre, err := r.decideKeys(asked)
 	if err != nil {
-		return wire.ReadResult{Outcome: wire.ReadOutcomeUnavailable, Entries: []wire.Entry{}}, nil
+		return nil, nil, err
 	}
-	result, _ := r.readDecided(names, pre, false)
-	return result, nil
+	known := map[string]bool{}
+	var admitted []string
+	for _, key := range asked {
+		switch {
+		case catalogue[key]:
+			known[key] = true
+		case pre.admitted(key):
+			admitted = append(admitted, key)
+		default:
+			known[key] = true
+		}
+	}
+	for key, ok := range r.host.knownKeys(r.ctx, admitted) {
+		known[key] = ok
+	}
+	return known, pre, nil
 }
 
-// readDecided reads names admitted by pre, then decides once more after the
-// storage read: a key refused by then is withheld. The second pass covers the
-// whole catalogue when all is set or the snapshot carries diagnostics, and is
-// returned for the caller's own checks; it is pre when nothing was read.
-func (r *typedReceiver) readDecided(names []string, pre keyDecisions, all bool) (wire.ReadResult, keyDecisions) {
+// readDecided reads the names known holds and pre admits, then decides once
+// more after the storage read: a key refused by then is withheld. The second
+// pass covers the whole catalogue and the admitted names when all is set or
+// the snapshot carries diagnostics, and is returned for the caller's own
+// checks; it is pre when nothing was read.
+func (r *typedReceiver) readDecided(names []string, known map[string]bool, pre keyDecisions, all bool) (wire.ReadResult, keyDecisions) {
 	result := wire.ReadResult{Outcome: wire.ReadOutcomeRead, Entries: []wire.Entry{}}
-	known := map[string]bool{}
-	for _, key := range catalogueKeys() {
-		known[key] = true
-	}
 	allowed := map[string]bool{}
 	for _, key := range names {
 		if !known[key] {
@@ -225,7 +313,7 @@ func (r *typedReceiver) readDecided(names []string, pre keyDecisions, all bool) 
 	post := pre
 	// Do not touch settings or dynamic providers for a caller with no key grant.
 	if len(allowed) != 0 {
-		snapshot, err := r.host.typedSources().ReadSnapshot(allowed)
+		snapshot, err := r.host.typedSources(r.ctx).ReadSnapshot(allowed)
 		if err != nil {
 			result.Outcome = wire.ReadOutcomeUnavailable
 			result.Problem = typedProblem(err)
@@ -240,6 +328,11 @@ func (r *typedReceiver) readDecided(names []string, pre keyDecisions, all bool) 
 		var again []string
 		if all || diagnostics {
 			again = catalogueKeys()
+			for _, entry := range snapshot.Entries {
+				if allowed[entry.Key] && !slices.Contains(again, entry.Key) {
+					again = append(again, entry.Key)
+				}
+			}
 		} else {
 			for _, entry := range snapshot.Entries {
 				if allowed[entry.Key] {
@@ -252,6 +345,18 @@ func (r *typedReceiver) readDecided(names []string, pre keyDecisions, all bool) 
 			result.Outcome = wire.ReadOutcomeUnavailable
 			result.Entries = []wire.Entry{}
 			return result, nil
+		}
+		// A looked-up key the lookup stopped supplying since the request
+		// began reads as unknown.
+		read := map[string]bool{}
+		for _, entry := range snapshot.Entries {
+			read[entry.Key] = true
+		}
+		for _, key := range names {
+			if allowed[key] && !read[key] {
+				result.Refused = append(result.Refused, wire.KeyRefusal{Key: key, Reason: wire.KeyRefusalReasonUnknownKey})
+				delete(allowed, key)
+			}
 		}
 		for _, entry := range snapshot.Entries {
 			if allowed[entry.Key] {
@@ -282,7 +387,13 @@ func (r *typedReceiver) Describe() (wire.DescribeResult, error) {
 	if err := r.authorize(); err != nil {
 		return wire.DescribeResult{Outcome: wire.ReadOutcomeForbidden, Descriptors: []wire.KeyDescriptor{}, Refusal: boundaryRefusal()}, nil
 	}
-	return wire.DescribeResult{Outcome: wire.ReadOutcomeRead, Descriptors: wire.ConfigKeyDescriptors()}, nil
+	result := wire.DescribeResult{Outcome: wire.ReadOutcomeRead, Descriptors: wire.ConfigKeyDescriptors()}
+	// CFG-W1: name how observer@2 learns of change.
+	if declared := r.host.observationMechanism(); declared != "" {
+		mechanism := wire.Mechanism(declared)
+		result.Mechanism = &mechanism
+	}
+	return result, nil
 }
 
 func (r *typedReceiver) ReadUser() (wire.UserReadResultV2, error) {
@@ -302,19 +413,25 @@ func (r *typedReceiver) ReadUser() (wire.UserReadResultV2, error) {
 }
 
 func (r *typedReceiver) ReplaceUser(expected string, changes []wire.Change) (wire.UserReplaceResultV2, error) {
-	if err := r.authorize(); err != nil {
+	peer, err := r.call.Peer()
+	if err != nil {
+		return wire.UserReplaceResultV2{Outcome: wire.ReplaceOutcomeForbidden, Refusal: boundaryRefusal()}, nil
+	}
+	return r.host.replaceTypedUser(r.ctx, peer, expected, changes)
+}
+
+func (h *Host) replaceTypedUser(ctx context.Context, peer *identity.Peer, expected string, changes []wire.Change) (wire.UserReplaceResultV2, error) {
+	if err := h.authorizePeer(peer); err != nil {
 		return wire.UserReplaceResultV2{Outcome: wire.ReplaceOutcomeForbidden, Refusal: boundaryRefusal()}, nil
 	}
 	result := wire.UserReplaceResultV2{Outcome: wire.ReplaceOutcomeInvalid}
 	if expected == "" {
 		return result, nil
 	}
-	if policy := r.host.editPolicy; policy != nil {
-		peer, err := r.call.Peer()
-		if err != nil {
-			return result, err
-		}
-		ctx := r.ctx
+	if boxedEditor(peer) {
+		return wire.UserReplaceResultV2{Outcome: wire.ReplaceOutcomeNotPermitted, Refusal: boundaryRefusal()}, nil
+	}
+	if policy := h.editPolicy; policy != nil {
 		if ctx == nil {
 			ctx = context.Background()
 		}
@@ -328,7 +445,8 @@ func (r *typedReceiver) ReplaceUser(expected string, changes []wire.Change) (wir
 			return result, nil
 		}
 	}
-	if err := r.host.typedSources().CheckChanges(changes); err != nil {
+	sources := h.typedSources(ctx)
+	if err := sources.CheckChanges(changes); err != nil {
 		problem := typedProblem(err)
 		if problem != nil {
 			result.Refused = []wire.KeyProblem{*problem}
@@ -345,7 +463,7 @@ func (r *typedReceiver) ReplaceUser(expected string, changes []wire.Change) (wir
 		}
 		return result, nil
 	}
-	snapshot, applied, err := config.ReplaceTypedUserStore(r.host.userStore, r.host.userPath, expected, changes)
+	snapshot, applied, err := sources.ReplaceUser(expected, changes)
 	if err != nil {
 		result.Outcome = wire.ReplaceOutcomeUnavailable
 		if problem := typedProblem(err); problem != nil {

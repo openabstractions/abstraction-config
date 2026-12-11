@@ -224,6 +224,12 @@ class ObservationOutcomeV2(_StrEnum):
     FAILED = "failed"
 
 
+class Mechanism(_StrEnum):
+    NATIVE = "native"
+    POLLED = "polled"
+    NONE = "none"
+
+
 class ServiceErrorCode(_StrEnum):
     HANDLER_ERROR = "handler_error"
     INVALID_RESULT = "invalid_result"
@@ -231,6 +237,7 @@ class ServiceErrorCode(_StrEnum):
     UNKNOWN_SERVICE = "unknown_service"
     UNKNOWN_METHOD = "unknown_method"
     WRONG_MODE = "wrong_mode"
+    INTERNAL = "internal"
     STORAGE_UNAVAILABLE = "storage_unavailable"
     CALLER_UNAVAILABLE = "caller_unavailable"
     IDENTITY_REQUIRED = "identity_required"
@@ -521,7 +528,10 @@ class ConfigObservationV2:
     """One latest effective snapshot. Values, lock state and restart-pending state
     invalidate the revision. No process overrides cross the wire or bind this
     cursor. Restart gives gap. Unchanged carries the original cursor and no
-    snapshot."""
+    snapshot. On changed, changed lists the keys whose entry or refusal differs
+    from the snapshot the supplied cursor names. It is absent when no cursor was
+    supplied or the service no longer holds its snapshot, and the reader then
+    treats every key as changed."""
 
     outcome: ObservationOutcomeV2 | None = None
     cursor: str = ""
@@ -532,16 +542,20 @@ class ConfigObservationV2:
     refusal: _dependency_rights.RefusalDetail | None = None
     age_ms: int | None = None
     cause: str = ""
+    changed: list[str] = dataclasses.field(default_factory=list)
 
 
 @dataclasses.dataclass(kw_only=True)
 class DescribeResult:
     """read carries the complete bounded catalogue; every refusal carries an empty
-    list. CFG-S3 declares the bounded-catalogue paging divergence."""
+    list. CFG-S3 declares the bounded-catalogue paging divergence. mechanism
+    names how observer@2 learns of change. It is none when the provider has no
+    change source, and absent while its source is not running."""
 
     outcome: ReadOutcome | None = None
     descriptors: list[KeyDescriptor] = dataclasses.field(default_factory=list)
     refusal: _dependency_rights.RefusalDetail | None = None
+    mechanism: Mechanism | None = None
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -595,11 +609,19 @@ class _ConfigObserverV2ObserveArguments:
 
 
 @dataclasses.dataclass(kw_only=True)
+class _ConfigObserverV2ObserveKeysArguments:
+    names: list[str] = dataclasses.field(default_factory=list)
+    cursor: str = ""
+    wait_ms: int = 0
+
+
+@dataclasses.dataclass(kw_only=True)
 class _ServiceFrame:
     version: int = 0
     service: str = ""
     method: str = ""
     arguments: bytes | str = ""
+    timeout_ms: int | None = None
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -659,6 +681,11 @@ class _ConfigEditorV2ReplaceUserResult:
 
 @dataclasses.dataclass(kw_only=True)
 class _ConfigObserverV2ObserveResult:
+    value: ConfigObservationV2 = dataclasses.field(default_factory=ConfigObservationV2)
+
+
+@dataclasses.dataclass(kw_only=True)
+class _ConfigObserverV2ObserveKeysResult:
     value: ConfigObservationV2 = dataclasses.field(default_factory=ConfigObservationV2)
 
 
@@ -1653,6 +1680,17 @@ def _write_config_observation_v2(out, v, depth):
         _size = len(v.cause.encode("utf-8", "surrogatepass"))
         if _size > 512: raise Refusal("bad_value", 0)
     if isinstance(v.cause, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.cause): raise Refusal("bad_value", 0)
+    if isinstance(v.changed, list):
+        _size = len(v.changed)
+        if _size > 64: raise Refusal("bad_value", 0)
+    if isinstance(v.changed, list):
+        for oa_element in v.changed:
+            if isinstance(oa_element, str):
+                _size = len(oa_element.encode("utf-8", "surrogatepass"))
+                if _size < 1 or _size > 64: raise Refusal("bad_value", 0)
+    if isinstance(v.changed, list):
+        for oa_element in v.changed:
+            if isinstance(oa_element, str) and not all(c in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-" for c in oa_element): raise Refusal("bad_value", 0)
     _closed_enum(ObservationOutcomeV2, v.outcome)
     out += b"{"
     out += b"\n"
@@ -1724,6 +1762,14 @@ def _write_config_observation_v2(out, v, depth):
         out += b": "
         _esc(out, v.cause)
     encoded_counter.check(out, 262144)
+    if v.changed:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "changed")
+        out += b": "
+        _strs(out, v.changed, depth + 1)
+    encoded_counter.check(out, 262144)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -1736,6 +1782,9 @@ def _write_describe_result(out, v, depth):
         _size = len(v.descriptors)
         if _size > 64: raise Refusal("bad_value", 0)
     _closed_enum(ReadOutcome, v.outcome)
+    if v.mechanism is not None:
+        if not isinstance(v.mechanism, str):
+            raise Refusal("wrong_type", 0)
     out += b"{"
     out += b"\n"
     _pad(out, depth + 1)
@@ -1757,6 +1806,14 @@ def _write_describe_result(out, v, depth):
         _esc(out, "refusal")
         out += b": "
         _write_oa_imported0(out, v.refusal, depth + 1)
+    encoded_counter.check(out, 262144)
+    if v.mechanism is not None:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "mechanism")
+        out += b": "
+        _esc(out, v.mechanism)
     encoded_counter.check(out, 262144)
     out += b"\n"
     _pad(out, depth)
@@ -1905,7 +1962,50 @@ def _write_oa_config_observer_v2_observe_arguments(out, v, depth):
     out += b"}"
 
 
+def _write_oa_config_observer_v2_observe_keys_arguments(out, v, depth):
+    if isinstance(v.names, list):
+        _size = len(v.names)
+        if _size < 1 or _size > 64: raise Refusal("bad_value", 0)
+    if isinstance(v.names, list):
+        for oa_element in v.names:
+            if isinstance(oa_element, str):
+                _size = len(oa_element.encode("utf-8", "surrogatepass"))
+                if _size < 1 or _size > 64: raise Refusal("bad_value", 0)
+    if isinstance(v.names, list):
+        for oa_element in v.names:
+            if isinstance(oa_element, str) and not all(c in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-" for c in oa_element): raise Refusal("bad_value", 0)
+    if isinstance(v.cursor, str):
+        _size = len(v.cursor.encode("utf-8", "surrogatepass"))
+        if _size > 512: raise Refusal("bad_value", 0)
+    if isinstance(v.cursor, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.cursor): raise Refusal("bad_value", 0)
+    if type(v.wait_ms) is not int: raise Refusal("wrong_type", 0)
+    if v.wait_ms < 0 or v.wait_ms > 30000: raise Refusal("bad_value", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "names")
+    out += b": "
+    _strs(out, v.names, depth + 1)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "cursor")
+    out += b": "
+    _esc(out, v.cursor)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "wait_ms")
+    out += b": "
+    _num(out, v.wait_ms)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
 def _write_oa_service_frame(out, v, depth):
+    if v.timeout_ms is not None and type(v.timeout_ms) is not int: raise Refusal("wrong_type", 0)
+    if v.timeout_ms is not None and not (-9223372036854775808 <= v.timeout_ms <= 9223372036854775807): raise Refusal("number_spelling", 0)
     out += b"{"
     out += b"\n"
     _pad(out, depth + 1)
@@ -1930,6 +2030,13 @@ def _write_oa_service_frame(out, v, depth):
     _esc(out, "arguments")
     out += b": "
     out += v.arguments.encode("utf-8") if isinstance(v.arguments, str) else v.arguments
+    if v.timeout_ms is not None:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "timeout_ms")
+        out += b": "
+        _num(out, v.timeout_ms)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -2086,6 +2193,18 @@ def _write_oa_config_editor_v2_replace_user_result(out, v, depth):
 
 
 def _write_oa_config_observer_v2_observe_result(out, v, depth):
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "value")
+    out += b": "
+    _write_config_observation_v2(out, v.value, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_config_observer_v2_observe_keys_result(out, v, depth):
     out += b"{"
     out += b"\n"
     _pad(out, depth + 1)
@@ -3964,6 +4083,11 @@ def _read_config_observation_v2(r):
                     raise r.refuse("duplicate_field")
                 seen |= 256
                 v.cause = r.string()
+            elif key == "changed":
+                if seen & 512:
+                    raise r.refuse("duplicate_field")
+                seen |= 512
+                v.changed = r.str_list()
             else:
                 r.skip_value()
             r.ws()
@@ -3985,6 +4109,15 @@ def _read_config_observation_v2(r):
     _size = len(v.cause.encode("utf-8", "surrogatepass"))
     if _size > 512: raise r.refuse("bad_value")
     if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.cause): raise r.refuse("bad_value")
+    _size = len(v.changed)
+    if _size > 64: raise r.refuse("bad_value")
+    if isinstance(v.changed, list):
+        for oa_element in v.changed:
+            _size = len(oa_element.encode("utf-8", "surrogatepass"))
+            if _size < 1 or _size > 64: raise r.refuse("bad_value")
+    if isinstance(v.changed, list):
+        for oa_element in v.changed:
+            if not all(c in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-" for c in oa_element): raise r.refuse("bad_value")
     try:
         v.outcome = ObservationOutcomeV2(v.outcome)
     except ValueError:
@@ -4027,6 +4160,11 @@ def _read_describe_result(r):
                     raise r.refuse("duplicate_field")
                 seen |= 4
                 v.refusal = _read_oa_imported0(r)
+            elif key == "mechanism":
+                if seen & 8:
+                    raise r.refuse("duplicate_field")
+                seen |= 8
+                v.mechanism = r.string()
             else:
                 r.skip_value()
             r.ws()
@@ -4045,6 +4183,8 @@ def _read_describe_result(r):
         v.outcome = ReadOutcome(v.outcome)
     except ValueError:
         raise r.refuse("bad_enum") from None
+    if v.mechanism is not None:
+        v.mechanism = _open_enum(Mechanism, v.mechanism)
     return v
 
 
@@ -4427,6 +4567,68 @@ def _read_oa_config_observer_v2_observe_arguments(r):
     return v
 
 
+def _read_oa_config_observer_v2_observe_keys_arguments(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _ConfigObserverV2ObserveKeysArguments()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "names":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.names = r.str_list()
+            elif key == "cursor":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.cursor = r.string()
+            elif key == "wait_ms":
+                if seen & 4:
+                    raise r.refuse("duplicate_field")
+                seen |= 4
+                v.wait_ms = r.integer(-9223372036854775808, 9223372036854775807)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 7 != 7:
+        raise r.refuse("missing_field")
+    _size = len(v.names)
+    if _size < 1 or _size > 64: raise r.refuse("bad_value")
+    if isinstance(v.names, list):
+        for oa_element in v.names:
+            _size = len(oa_element.encode("utf-8", "surrogatepass"))
+            if _size < 1 or _size > 64: raise r.refuse("bad_value")
+    if isinstance(v.names, list):
+        for oa_element in v.names:
+            if not all(c in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-" for c in oa_element): raise r.refuse("bad_value")
+    _size = len(v.cursor.encode("utf-8", "surrogatepass"))
+    if _size > 512: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.cursor): raise r.refuse("bad_value")
+    if v.wait_ms < 0 or v.wait_ms > 30000: raise r.refuse("bad_value")
+    return v
+
+
 def _read_oa_service_frame(r):
     if r.at() != _LBRACE:
         raise r.refuse("wrong_type")
@@ -4466,6 +4668,11 @@ def _read_oa_service_frame(r):
                     raise r.refuse("duplicate_field")
                 seen |= 8
                 v.arguments = r.raw_value()
+            elif key == "timeout_ms":
+                if seen & 16:
+                    raise r.refuse("duplicate_field")
+                seen |= 16
+                v.timeout_ms = r.integer(-9223372036854775808, 9223372036854775807)
             else:
                 raise r.refuse("unknown_field")
             r.ws()
@@ -4935,6 +5142,45 @@ def _read_oa_config_observer_v2_observe_result(r):
     return v
 
 
+def _read_oa_config_observer_v2_observe_keys_result(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _ConfigObserverV2ObserveKeysResult()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "value":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.value = _read_config_observation_v2(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    return v
+
+
 def decode(data):
     r = _Reader(bytes(data))
     r.ws()
@@ -5037,11 +5283,30 @@ def _service_encode(encoder, value, depth):
     return bytes(out)
 
 
-def _service_request(service, method, arguments):
-    v = _ServiceFrame(version=1, service=service, method=method, arguments=arguments)
+def _service_payload(frame):
+    value = _service_decode(_read_oa_service_frame, frame)
+    if value.version != 1:
+        raise DispatchError("unknown_version")
+    return value
+
+
+def _service_request(service, method, arguments, timeout_ms=None):
+    v = _ServiceFrame(version=1, service=service, method=method, arguments=arguments, timeout_ms=timeout_ms)
     frame = _service_encode(_write_oa_service_frame, v, 0)
     _service_decode(_read_oa_service_frame, frame)
     return frame
+
+
+def _service_exchange(transport, service, method, arguments):
+    frame = _service_request(service, method, arguments)
+    exchange = getattr(transport, "_exchange_frame_timed", None)
+    if exchange is None:
+        return transport.exchange_frame(frame)
+    timed = _service_request(service, method, arguments, timeout_ms=0)
+    # The encoder writes timeout_ms last. Split its known final zero only.
+    if not timed.endswith(b'"timeout_ms": 0\n}'):
+        raise Refusal("missing_field", 0)
+    return exchange(frame, timed[:-3], timed[-2:])
 
 
 def _service_check(kind, value, depth=0):
@@ -5123,6 +5388,180 @@ def _service_response(frame, service, method):
         raise ServiceError(error.code, error.message)
     return reply.payload
 
+
+import contextvars as _contextvars
+
+
+class CallContext:
+    """The context a handler call runs under (abstraction-ipc IPC-A1, IPC-D5).
+
+    deadline is a time.monotonic() value, the caller's remaining time the frame
+    carried as timeout_ms, or None when it carried none. closed is a
+    threading.Event the receiver sets when the caller's connection closes."""
+
+    def __init__(self, deadline=None, closed=None):
+        import threading
+        self.deadline = deadline
+        self.closed = closed if closed is not None else threading.Event()
+
+    def remaining(self):
+        """Seconds until the deadline, never below zero, or None without one."""
+        if self.deadline is None:
+            return None
+        import time
+        return max(0.0, self.deadline - time.monotonic())
+
+    def done(self):
+        """Whether the caller's deadline passed or its connection closed."""
+        left = self.remaining()
+        return self.closed.is_set() or (left is not None and left <= 0)
+
+    def wait(self, timeout=None):
+        """Blocks until done() or timeout seconds pass, and answers done()."""
+        import threading
+        left = self.remaining()
+        if left is not None and (timeout is None or left < timeout):
+            timeout = left
+        if timeout is not None:
+            timeout = min(timeout, threading.TIMEOUT_MAX)
+        self.closed.wait(timeout)
+        return self.done()
+
+
+_CALL = _contextvars.ContextVar("call")
+
+
+def call_context():
+    """The CallContext of the handler call running now; outside one, a context
+    with no deadline that never closes."""
+    return _CALL.get(None) or CallContext()
+
+
+def _call_context(request, closed):
+    # A timeout_ms above 100 years reads as absent (abstraction-ipc IPC-A1).
+    deadline = None
+    if request.timeout_ms is not None and request.timeout_ms <= 100 * 365 * 24 * 3600 * 1000:
+        import time
+        deadline = time.monotonic() + max(0, request.timeout_ms) / 1000.0
+    return CallContext(deadline, closed)
+
+
+def _service_reply(request, payload, error=None):
+    # The reply to request: payload on success, else error's code. Even an
+    # error's diagnostic is validated before it reaches the wire.
+    reply = _ServiceReply(version=1, service=request.service, method=request.method,
+                          ok=error is None, payload=payload)
+    if error is not None:
+        if isinstance(error, ServiceError):
+            if error.code:
+                failure = _ServiceError(code=error.code, message=error.message or "")
+            else:
+                failure = _ServiceError(code="internal", message="handler failed")
+        elif isinstance(error, Refusal):
+            failure = _ServiceError(code=error.word)
+        else:
+            failure = _ServiceError(code=error.code)
+        reply.payload = _service_encode(_write_oa_service_error, failure, 1)
+    frame = _service_encode(_write_oa_service_reply, reply, 0)
+    _service_decode(_read_oa_service_reply, frame)
+    return frame
+
+
+def _service_result(cls, writer, reader, kind, result):
+    # A handler's result as the reply payload; a result the contract refuses
+    # reads invalid_result.
+    try:
+        if kind is None:
+            value = cls()
+        else:
+            _service_check(kind, result)
+            value = cls(value=result)
+        payload = _service_encode(writer, value, 1)
+        _service_decode(reader, payload, 1)
+    except Exception:
+        raise ServiceError("invalid_result", "") from None
+    return payload
+
+
+def _handler_failed(service, method):
+    # The reply stays internal; the exception goes to standard error,
+    # which the runtime keeps as the process log.
+    import sys
+    import traceback
+    try:
+        sys.stderr.write("%s %s: handler failed\n%s" % (service, method, traceback.format_exc()))
+    except Exception:
+        pass
+
+
+def _describe_endpoint(request, program, version, services):
+    if request.method != "Describe":
+        return _service_reply(request, "", DispatchError("unknown_method"))
+    arguments = request.arguments.encode("utf-8") if isinstance(request.arguments, str) else bytes(request.arguments)
+    inner = arguments.strip(bytes(_WS))
+    if inner[:1] != b"{" or inner[-1:] != b"}" or inner[1:-1].strip(bytes(_WS)):
+        return _service_reply(request, "", Refusal("unknown_field", 0))
+    out = bytearray(b'{"value":{"outcome":"described","program":')
+    _esc(out, program)
+    out += b',"version":'
+    _esc(out, version)
+    out += b',"services":['
+    for i, service in enumerate(services):
+        contract, ready, why = service.describe_service()
+        guarantees, capabilities = service.describe_service_metadata()
+        if i:
+            out += b","
+        out += b'{"contract":'
+        _esc(out, contract)
+        out += b',"readiness":"ready","why":' if ready else b',"readiness":"not_ready","why":'
+        _esc(out, "" if ready else why)
+        out += b',"guarantees":['
+        for j, guarantee in enumerate(guarantees or []):
+            if j:
+                out += b","
+            _esc(out, guarantee)
+        out += b'],"capabilities":{'
+        for j, key in enumerate(sorted(capabilities or {}, key=lambda k: k.encode("utf-8"))):
+            if j:
+                out += b","
+            _esc(out, key)
+            out += b":"
+            _esc(out, capabilities[key])
+        out += b"}}"
+    out += b"]}}"
+    return _service_reply(request, bytes(out))
+
+
+def serve_endpoint(frame, program, version, *services, closed=None):
+    """Answer one request-response frame for an endpoint hosting services,
+    each a generated dispatcher of any package. An abstraction.facade/endpoint@1
+    Describe frame lists them in the order given, with program and version as
+    the provider's own display name and version, never authority. Any other
+    frame goes to the dispatcher of the service it names; a frame naming none
+    reads unknown_service, and a service that takes only one-way frames reads
+    wrong_mode. A malformed envelope raises Refusal or DispatchError. closed,
+    a threading.Event the receiver sets when the caller's connection closes,
+    reaches each dispatcher that takes it (CallContext)."""
+    request = _service_payload(frame)
+    if request.service == "abstraction.facade/endpoint@1":
+        return _describe_endpoint(request, program, version, services)
+    for service in services:
+        if service.service_contract() != request.service:
+            continue
+        exchange = getattr(service, "exchange_frame", None)
+        if exchange is None:
+            return _service_reply(request, "", DispatchError("wrong_mode"))
+        if closed is not None:
+            import inspect
+            try:
+                takes = "closed" in inspect.signature(exchange).parameters
+            except (TypeError, ValueError):
+                takes = False
+            if takes:
+                return exchange(frame, closed=closed)
+        return exchange(frame)
+    return _service_reply(request, "", DispatchError("unknown_service"))
+
 _SERVICE_RECORDS = {
     "RunOverrides": (RunOverrides, [("nas_store", "string", "never"), ("store", "string", "never"), ("log_sink", "string", "never"), ("log_service", "string", "never"), ]),
     "Origin": (Origin, [("rung", "string", "never"), ("path", "string", "never"), ]),
@@ -5146,8 +5585,8 @@ _SERVICE_RECORDS = {
     "UserSnapshotV2": (UserSnapshotV2, [("entries", "list<Entry>", "never"), ("revision", "string", "never"), ]),
     "UserReadResultV2": (UserReadResultV2, [("outcome", "enum", "never"), ("snapshot", "UserSnapshotV2", "absent"), ("problem", "KeyProblem", "absent"), ("corrupt_offset", "i64", "zero"), ("refusal", "OAImported0", "absent"), ]),
     "UserReplaceResultV2": (UserReplaceResultV2, [("outcome", "enum", "never"), ("snapshot", "UserSnapshotV2", "absent"), ("refused", "list<KeyProblem>", "zero"), ("corrupt_offset", "i64", "zero"), ("refusal", "OAImported0", "absent"), ]),
-    "ConfigObservationV2": (ConfigObservationV2, [("outcome", "enum", "never"), ("cursor", "string", "never"), ("snapshot", "ReadResult", "absent"), ("problem", "KeyProblem", "absent"), ("corrupt_offset", "i64", "zero"), ("corrupt_source", "ConfigSource", "absent"), ("refusal", "OAImported0", "absent"), ("age_ms", "i64", "absent"), ("cause", "string", "zero"), ]),
-    "DescribeResult": (DescribeResult, [("outcome", "enum", "never"), ("descriptors", "list<KeyDescriptor>", "never"), ("refusal", "OAImported0", "absent"), ]),
+    "ConfigObservationV2": (ConfigObservationV2, [("outcome", "enum", "never"), ("cursor", "string", "never"), ("snapshot", "ReadResult", "absent"), ("problem", "KeyProblem", "absent"), ("corrupt_offset", "i64", "zero"), ("corrupt_source", "ConfigSource", "absent"), ("refusal", "OAImported0", "absent"), ("age_ms", "i64", "absent"), ("cause", "string", "zero"), ("changed", "list<string>", "zero"), ]),
+    "DescribeResult": (DescribeResult, [("outcome", "enum", "never"), ("descriptors", "list<KeyDescriptor>", "never"), ("refusal", "OAImported0", "absent"), ("mechanism", "enum", "absent"), ]),
     "OAConfigReaderReadArguments": (_ConfigReaderReadArguments, [("overrides", "RunOverrides", "never"), ]),
     "OAConfigEditorReadUserArguments": (_ConfigEditorReadUserArguments, []),
     "OAConfigEditorReplaceUserArguments": (_ConfigEditorReplaceUserArguments, [("expected_revision", "string", "never"), ("values", "UserSettings", "never"), ]),
@@ -5157,7 +5596,8 @@ _SERVICE_RECORDS = {
     "OAConfigEditorV2ReadUserArguments": (_ConfigEditorV2ReadUserArguments, []),
     "OAConfigEditorV2ReplaceUserArguments": (_ConfigEditorV2ReplaceUserArguments, [("expected_revision", "string", "never"), ("changes", "list<Change>", "never"), ]),
     "OAConfigObserverV2ObserveArguments": (_ConfigObserverV2ObserveArguments, [("cursor", "string", "never"), ("wait_ms", "i64", "never"), ]),
-    "OAServiceFrame": (_ServiceFrame, [("version", "i32", "never"), ("service", "string", "never"), ("method", "string", "never"), ("arguments", "json", "never"), ]),
+    "OAConfigObserverV2ObserveKeysArguments": (_ConfigObserverV2ObserveKeysArguments, [("names", "list<string>", "never"), ("cursor", "string", "never"), ("wait_ms", "i64", "never"), ]),
+    "OAServiceFrame": (_ServiceFrame, [("version", "i32", "never"), ("service", "string", "never"), ("method", "string", "never"), ("arguments", "json", "never"), ("timeout_ms", "i64", "absent"), ]),
     "OAServiceReply": (_ServiceReply, [("version", "i32", "never"), ("service", "string", "never"), ("method", "string", "never"), ("ok", "bool", "never"), ("payload", "json", "never"), ]),
     "OAServiceError": (_ServiceError, [("code", "string", "never"), ("message", "string", "never"), ]),
     "OAConfigReaderReadResult": (_ConfigReaderReadResult, [("value", "Snapshot", "never"), ]),
@@ -5169,6 +5609,7 @@ _SERVICE_RECORDS = {
     "OAConfigEditorV2ReadUserResult": (_ConfigEditorV2ReadUserResult, [("value", "UserReadResultV2", "never"), ]),
     "OAConfigEditorV2ReplaceUserResult": (_ConfigEditorV2ReplaceUserResult, [("value", "UserReplaceResultV2", "never"), ]),
     "OAConfigObserverV2ObserveResult": (_ConfigObserverV2ObserveResult, [("value", "ConfigObservationV2", "never"), ]),
+    "OAConfigObserverV2ObserveKeysResult": (_ConfigObserverV2ObserveKeysResult, [("value", "ConfigObservationV2", "never"), ]),
 }
 
 
@@ -5194,10 +5635,81 @@ class ConfigReaderClient(ConfigReader):
         _args.overrides = overrides
         _arguments = _service_encode(_write_oa_config_reader_read_arguments, _args, 1)
         _service_decode(_read_oa_config_reader_read_arguments, _arguments, 1)
-        _request = _service_request("abstraction.config/reader@1", "Read", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.config/reader@1", "Read")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.config/reader@1", "Read", _arguments), "abstraction.config/reader@1", "Read")
         _result = _service_decode(_read_oa_config_reader_read_result, _payload, 1)
         return _result.value
+
+
+class ConfigReaderDispatcher:
+    """Answers abstraction.config/reader@1 frames with handler, an object with ConfigReader's methods.
+
+    Every argument is decoded and validated before the handler is called.
+    A handler's ServiceError becomes the reply's code and message; any other
+    exception reads internal and is written to standard error, and a
+    result the contract refuses reads invalid_result. A handler method
+    ready() returning (bool, str), and describe_metadata() returning
+    (guarantees, capabilities), feed endpoint@1 Describe.
+    """
+
+    def __init__(self, handler):
+        self.handler = handler
+
+    def service_contract(self):
+        """The wire name serve_endpoint routes this dispatcher's frames by."""
+        return "abstraction.config/reader@1"
+
+    def describe_service(self):
+        """(contract, ready, why) as abstraction.facade/endpoint@1 Describe lists it."""
+        ready = getattr(self.handler, "ready", None)
+        if ready is None:
+            return "abstraction.config/reader@1", True, ""
+        ok, why = ready()
+        return "abstraction.config/reader@1", bool(ok), "" if ok else why
+
+    def describe_service_metadata(self):
+        """The handler's optional (guarantees, capabilities) display facts."""
+        metadata = getattr(self.handler, "describe_metadata", None)
+        return metadata() if metadata is not None else ([], {})
+
+    def write_frame(self, frame):
+        request = _service_payload(frame)
+        if request.service != "abstraction.config/reader@1":
+            raise DispatchError("unknown_service")
+        if request.method == "Read":
+            raise DispatchError("wrong_mode")
+        raise DispatchError("unknown_method")
+
+    def exchange_frame(self, frame, closed=None):
+        """Answers frame. closed, a threading.Event the receiver sets when the
+        caller's connection closes, and the frame's timeout_ms make the
+        CallContext the handler reads through call_context()."""
+        request = _service_payload(frame)
+        if request.service == "abstraction.facade/endpoint@1":
+            return _describe_endpoint(request, "", "", (self,))
+        if request.service != "abstraction.config/reader@1":
+            return _service_reply(request, "", DispatchError("unknown_service"))
+        token = _CALL.set(_call_context(request, closed))
+        try:
+            if request.method == "Read":
+                args = _service_decode(_read_oa_config_reader_read_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_read(args))
+            raise DispatchError("unknown_method")
+        except (ServiceError, DispatchError, Refusal) as error:
+            failure = error
+        finally:
+            _CALL.reset(token)
+        return _service_reply(request, "", failure)
+
+    def _invoke_read(self, args):
+        try:
+            result = self.handler.read(args.overrides)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.config/reader@1", "Read")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_ConfigReaderReadResult, _write_oa_config_reader_read_result, _read_oa_config_reader_read_result, "Snapshot", result)
+        return payload
 
 
 class ConfigEditor:
@@ -5234,8 +5746,7 @@ class ConfigEditorClient(ConfigEditor):
         _args = _ConfigEditorReadUserArguments()
         _arguments = _service_encode(_write_oa_config_editor_read_user_arguments, _args, 1)
         _service_decode(_read_oa_config_editor_read_user_arguments, _arguments, 1)
-        _request = _service_request("abstraction.config/editor@1", "ReadUser", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.config/editor@1", "ReadUser")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.config/editor@1", "ReadUser", _arguments), "abstraction.config/editor@1", "ReadUser")
         _result = _service_decode(_read_oa_config_editor_read_user_result, _payload, 1)
         return _result.value
 
@@ -5247,10 +5758,97 @@ class ConfigEditorClient(ConfigEditor):
         _args.values = values
         _arguments = _service_encode(_write_oa_config_editor_replace_user_arguments, _args, 1)
         _service_decode(_read_oa_config_editor_replace_user_arguments, _arguments, 1)
-        _request = _service_request("abstraction.config/editor@1", "ReplaceUser", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.config/editor@1", "ReplaceUser")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.config/editor@1", "ReplaceUser", _arguments), "abstraction.config/editor@1", "ReplaceUser")
         _result = _service_decode(_read_oa_config_editor_replace_user_result, _payload, 1)
         return _result.value
+
+
+class ConfigEditorDispatcher:
+    """Answers abstraction.config/editor@1 frames with handler, an object with ConfigEditor's methods.
+
+    Every argument is decoded and validated before the handler is called.
+    A handler's ServiceError becomes the reply's code and message; any other
+    exception reads internal and is written to standard error, and a
+    result the contract refuses reads invalid_result. A handler method
+    ready() returning (bool, str), and describe_metadata() returning
+    (guarantees, capabilities), feed endpoint@1 Describe.
+    """
+
+    def __init__(self, handler):
+        self.handler = handler
+
+    def service_contract(self):
+        """The wire name serve_endpoint routes this dispatcher's frames by."""
+        return "abstraction.config/editor@1"
+
+    def describe_service(self):
+        """(contract, ready, why) as abstraction.facade/endpoint@1 Describe lists it."""
+        ready = getattr(self.handler, "ready", None)
+        if ready is None:
+            return "abstraction.config/editor@1", True, ""
+        ok, why = ready()
+        return "abstraction.config/editor@1", bool(ok), "" if ok else why
+
+    def describe_service_metadata(self):
+        """The handler's optional (guarantees, capabilities) display facts."""
+        metadata = getattr(self.handler, "describe_metadata", None)
+        return metadata() if metadata is not None else ([], {})
+
+    def write_frame(self, frame):
+        request = _service_payload(frame)
+        if request.service != "abstraction.config/editor@1":
+            raise DispatchError("unknown_service")
+        if request.method == "ReadUser":
+            raise DispatchError("wrong_mode")
+        if request.method == "ReplaceUser":
+            raise DispatchError("wrong_mode")
+        raise DispatchError("unknown_method")
+
+    def exchange_frame(self, frame, closed=None):
+        """Answers frame. closed, a threading.Event the receiver sets when the
+        caller's connection closes, and the frame's timeout_ms make the
+        CallContext the handler reads through call_context()."""
+        request = _service_payload(frame)
+        if request.service == "abstraction.facade/endpoint@1":
+            return _describe_endpoint(request, "", "", (self,))
+        if request.service != "abstraction.config/editor@1":
+            return _service_reply(request, "", DispatchError("unknown_service"))
+        token = _CALL.set(_call_context(request, closed))
+        try:
+            if request.method == "ReadUser":
+                args = _service_decode(_read_oa_config_editor_read_user_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_read_user(args))
+            if request.method == "ReplaceUser":
+                args = _service_decode(_read_oa_config_editor_replace_user_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_replace_user(args))
+            raise DispatchError("unknown_method")
+        except (ServiceError, DispatchError, Refusal) as error:
+            failure = error
+        finally:
+            _CALL.reset(token)
+        return _service_reply(request, "", failure)
+
+    def _invoke_read_user(self, args):
+        try:
+            result = self.handler.read_user()
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.config/editor@1", "ReadUser")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_ConfigEditorReadUserResult, _write_oa_config_editor_read_user_result, _read_oa_config_editor_read_user_result, "UserSnapshot", result)
+        return payload
+
+    def _invoke_replace_user(self, args):
+        try:
+            result = self.handler.replace_user(args.expected_revision, args.values)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.config/editor@1", "ReplaceUser")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_ConfigEditorReplaceUserResult, _write_oa_config_editor_replace_user_result, _read_oa_config_editor_replace_user_result, "UserReplaceResult", result)
+        return payload
 
 
 class ConfigObserver:
@@ -5286,8 +5884,7 @@ class ConfigObserverClient(ConfigObserver):
         _args.wait_ms = wait_ms
         _arguments = _service_encode(_write_oa_config_observer_observe_arguments, _args, 1)
         _service_decode(_read_oa_config_observer_observe_arguments, _arguments, 1)
-        _request = _service_request("abstraction.config/observer@1", "Observe", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.config/observer@1", "Observe")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.config/observer@1", "Observe", _arguments), "abstraction.config/observer@1", "Observe")
         _result = _service_decode(_read_oa_config_observer_observe_result, _payload, 1)
         if (_result.value.outcome == "snapshot") != (_result.value.snapshot is not None):
             raise ServiceError("invalid_result", "")
@@ -5305,6 +5902,80 @@ class ConfigObserverClient(ConfigObserver):
                 cursor = _observe_page.cursor
                 return _observe_page
         return _ObservePages()
+
+
+class ConfigObserverDispatcher:
+    """Answers abstraction.config/observer@1 frames with handler, an object with ConfigObserver's methods.
+
+    Every argument is decoded and validated before the handler is called.
+    A handler's ServiceError becomes the reply's code and message; any other
+    exception reads internal and is written to standard error, and a
+    result the contract refuses reads invalid_result. A handler method
+    ready() returning (bool, str), and describe_metadata() returning
+    (guarantees, capabilities), feed endpoint@1 Describe.
+    """
+
+    def __init__(self, handler):
+        self.handler = handler
+
+    def service_contract(self):
+        """The wire name serve_endpoint routes this dispatcher's frames by."""
+        return "abstraction.config/observer@1"
+
+    def describe_service(self):
+        """(contract, ready, why) as abstraction.facade/endpoint@1 Describe lists it."""
+        ready = getattr(self.handler, "ready", None)
+        if ready is None:
+            return "abstraction.config/observer@1", True, ""
+        ok, why = ready()
+        return "abstraction.config/observer@1", bool(ok), "" if ok else why
+
+    def describe_service_metadata(self):
+        """The handler's optional (guarantees, capabilities) display facts."""
+        metadata = getattr(self.handler, "describe_metadata", None)
+        return metadata() if metadata is not None else ([], {})
+
+    def write_frame(self, frame):
+        request = _service_payload(frame)
+        if request.service != "abstraction.config/observer@1":
+            raise DispatchError("unknown_service")
+        if request.method == "Observe":
+            raise DispatchError("wrong_mode")
+        raise DispatchError("unknown_method")
+
+    def exchange_frame(self, frame, closed=None):
+        """Answers frame. closed, a threading.Event the receiver sets when the
+        caller's connection closes, and the frame's timeout_ms make the
+        CallContext the handler reads through call_context()."""
+        request = _service_payload(frame)
+        if request.service == "abstraction.facade/endpoint@1":
+            return _describe_endpoint(request, "", "", (self,))
+        if request.service != "abstraction.config/observer@1":
+            return _service_reply(request, "", DispatchError("unknown_service"))
+        token = _CALL.set(_call_context(request, closed))
+        try:
+            if request.method == "Observe":
+                args = _service_decode(_read_oa_config_observer_observe_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_observe(args))
+            raise DispatchError("unknown_method")
+        except (ServiceError, DispatchError, Refusal) as error:
+            failure = error
+        finally:
+            _CALL.reset(token)
+        return _service_reply(request, "", failure)
+
+    def _invoke_observe(self, args):
+        try:
+            result = self.handler.observe(args.overrides, args.cursor, args.wait_ms)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.config/observer@1", "Observe")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_ConfigObserverObserveResult, _write_oa_config_observer_observe_result, _read_oa_config_observer_observe_result, "ConfigObservation", result)
+        if (result.outcome == "snapshot") != (result.snapshot is not None):
+            raise ServiceError("invalid_result", "")
+        return payload
 
 
 class ConfigReaderV2:
@@ -5339,8 +6010,7 @@ class ConfigReaderV2Client(ConfigReaderV2):
         _args.names = names
         _arguments = _service_encode(_write_oa_config_reader_v2_read_arguments, _args, 1)
         _service_decode(_read_oa_config_reader_v2_read_arguments, _arguments, 1)
-        _request = _service_request("abstraction.config/reader@2", "Read", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.config/reader@2", "Read")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.config/reader@2", "Read", _arguments), "abstraction.config/reader@2", "Read")
         _result = _service_decode(_read_oa_config_reader_v2_read_result, _payload, 1)
         if (_result.value.outcome == "corrupt") != (_result.value.corrupt_source is not None):
             raise ServiceError("invalid_result", "")
@@ -5350,10 +6020,99 @@ class ConfigReaderV2Client(ConfigReaderV2):
         _args = _ConfigReaderV2DescribeArguments()
         _arguments = _service_encode(_write_oa_config_reader_v2_describe_arguments, _args, 1)
         _service_decode(_read_oa_config_reader_v2_describe_arguments, _arguments, 1)
-        _request = _service_request("abstraction.config/reader@2", "Describe", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.config/reader@2", "Describe")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.config/reader@2", "Describe", _arguments), "abstraction.config/reader@2", "Describe")
         _result = _service_decode(_read_oa_config_reader_v2_describe_result, _payload, 1)
         return _result.value
+
+
+class ConfigReaderV2Dispatcher:
+    """Answers abstraction.config/reader@2 frames with handler, an object with ConfigReaderV2's methods.
+
+    Every argument is decoded and validated before the handler is called.
+    A handler's ServiceError becomes the reply's code and message; any other
+    exception reads internal and is written to standard error, and a
+    result the contract refuses reads invalid_result. A handler method
+    ready() returning (bool, str), and describe_metadata() returning
+    (guarantees, capabilities), feed endpoint@1 Describe.
+    """
+
+    def __init__(self, handler):
+        self.handler = handler
+
+    def service_contract(self):
+        """The wire name serve_endpoint routes this dispatcher's frames by."""
+        return "abstraction.config/reader@2"
+
+    def describe_service(self):
+        """(contract, ready, why) as abstraction.facade/endpoint@1 Describe lists it."""
+        ready = getattr(self.handler, "ready", None)
+        if ready is None:
+            return "abstraction.config/reader@2", True, ""
+        ok, why = ready()
+        return "abstraction.config/reader@2", bool(ok), "" if ok else why
+
+    def describe_service_metadata(self):
+        """The handler's optional (guarantees, capabilities) display facts."""
+        metadata = getattr(self.handler, "describe_metadata", None)
+        return metadata() if metadata is not None else ([], {})
+
+    def write_frame(self, frame):
+        request = _service_payload(frame)
+        if request.service != "abstraction.config/reader@2":
+            raise DispatchError("unknown_service")
+        if request.method == "Read":
+            raise DispatchError("wrong_mode")
+        if request.method == "Describe":
+            raise DispatchError("wrong_mode")
+        raise DispatchError("unknown_method")
+
+    def exchange_frame(self, frame, closed=None):
+        """Answers frame. closed, a threading.Event the receiver sets when the
+        caller's connection closes, and the frame's timeout_ms make the
+        CallContext the handler reads through call_context()."""
+        request = _service_payload(frame)
+        if request.service == "abstraction.facade/endpoint@1":
+            return _describe_endpoint(request, "", "", (self,))
+        if request.service != "abstraction.config/reader@2":
+            return _service_reply(request, "", DispatchError("unknown_service"))
+        token = _CALL.set(_call_context(request, closed))
+        try:
+            if request.method == "Read":
+                args = _service_decode(_read_oa_config_reader_v2_read_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_read(args))
+            if request.method == "Describe":
+                args = _service_decode(_read_oa_config_reader_v2_describe_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_describe(args))
+            raise DispatchError("unknown_method")
+        except (ServiceError, DispatchError, Refusal) as error:
+            failure = error
+        finally:
+            _CALL.reset(token)
+        return _service_reply(request, "", failure)
+
+    def _invoke_read(self, args):
+        try:
+            result = self.handler.read(args.names)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.config/reader@2", "Read")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_ConfigReaderV2ReadResult, _write_oa_config_reader_v2_read_result, _read_oa_config_reader_v2_read_result, "ReadResult", result)
+        if (result.outcome == "corrupt") != (result.corrupt_source is not None):
+            raise ServiceError("invalid_result", "")
+        return payload
+
+    def _invoke_describe(self, args):
+        try:
+            result = self.handler.describe()
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.config/reader@2", "Describe")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_ConfigReaderV2DescribeResult, _write_oa_config_reader_v2_describe_result, _read_oa_config_reader_v2_describe_result, "DescribeResult", result)
+        return payload
 
 
 class ConfigEditorV2:
@@ -5383,8 +6142,7 @@ class ConfigEditorV2Client(ConfigEditorV2):
         _args = _ConfigEditorV2ReadUserArguments()
         _arguments = _service_encode(_write_oa_config_editor_v2_read_user_arguments, _args, 1)
         _service_decode(_read_oa_config_editor_v2_read_user_arguments, _arguments, 1)
-        _request = _service_request("abstraction.config/editor@2", "ReadUser", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.config/editor@2", "ReadUser")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.config/editor@2", "ReadUser", _arguments), "abstraction.config/editor@2", "ReadUser")
         _result = _service_decode(_read_oa_config_editor_v2_read_user_result, _payload, 1)
         if (_result.value.outcome == "read") != (_result.value.snapshot is not None):
             raise ServiceError("invalid_result", "")
@@ -5398,10 +6156,99 @@ class ConfigEditorV2Client(ConfigEditorV2):
         _args.changes = changes
         _arguments = _service_encode(_write_oa_config_editor_v2_replace_user_arguments, _args, 1)
         _service_decode(_read_oa_config_editor_v2_replace_user_arguments, _arguments, 1)
-        _request = _service_request("abstraction.config/editor@2", "ReplaceUser", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.config/editor@2", "ReplaceUser")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.config/editor@2", "ReplaceUser", _arguments), "abstraction.config/editor@2", "ReplaceUser")
         _result = _service_decode(_read_oa_config_editor_v2_replace_user_result, _payload, 1)
         return _result.value
+
+
+class ConfigEditorV2Dispatcher:
+    """Answers abstraction.config/editor@2 frames with handler, an object with ConfigEditorV2's methods.
+
+    Every argument is decoded and validated before the handler is called.
+    A handler's ServiceError becomes the reply's code and message; any other
+    exception reads internal and is written to standard error, and a
+    result the contract refuses reads invalid_result. A handler method
+    ready() returning (bool, str), and describe_metadata() returning
+    (guarantees, capabilities), feed endpoint@1 Describe.
+    """
+
+    def __init__(self, handler):
+        self.handler = handler
+
+    def service_contract(self):
+        """The wire name serve_endpoint routes this dispatcher's frames by."""
+        return "abstraction.config/editor@2"
+
+    def describe_service(self):
+        """(contract, ready, why) as abstraction.facade/endpoint@1 Describe lists it."""
+        ready = getattr(self.handler, "ready", None)
+        if ready is None:
+            return "abstraction.config/editor@2", True, ""
+        ok, why = ready()
+        return "abstraction.config/editor@2", bool(ok), "" if ok else why
+
+    def describe_service_metadata(self):
+        """The handler's optional (guarantees, capabilities) display facts."""
+        metadata = getattr(self.handler, "describe_metadata", None)
+        return metadata() if metadata is not None else ([], {})
+
+    def write_frame(self, frame):
+        request = _service_payload(frame)
+        if request.service != "abstraction.config/editor@2":
+            raise DispatchError("unknown_service")
+        if request.method == "ReadUser":
+            raise DispatchError("wrong_mode")
+        if request.method == "ReplaceUser":
+            raise DispatchError("wrong_mode")
+        raise DispatchError("unknown_method")
+
+    def exchange_frame(self, frame, closed=None):
+        """Answers frame. closed, a threading.Event the receiver sets when the
+        caller's connection closes, and the frame's timeout_ms make the
+        CallContext the handler reads through call_context()."""
+        request = _service_payload(frame)
+        if request.service == "abstraction.facade/endpoint@1":
+            return _describe_endpoint(request, "", "", (self,))
+        if request.service != "abstraction.config/editor@2":
+            return _service_reply(request, "", DispatchError("unknown_service"))
+        token = _CALL.set(_call_context(request, closed))
+        try:
+            if request.method == "ReadUser":
+                args = _service_decode(_read_oa_config_editor_v2_read_user_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_read_user(args))
+            if request.method == "ReplaceUser":
+                args = _service_decode(_read_oa_config_editor_v2_replace_user_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_replace_user(args))
+            raise DispatchError("unknown_method")
+        except (ServiceError, DispatchError, Refusal) as error:
+            failure = error
+        finally:
+            _CALL.reset(token)
+        return _service_reply(request, "", failure)
+
+    def _invoke_read_user(self, args):
+        try:
+            result = self.handler.read_user()
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.config/editor@2", "ReadUser")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_ConfigEditorV2ReadUserResult, _write_oa_config_editor_v2_read_user_result, _read_oa_config_editor_v2_read_user_result, "UserReadResultV2", result)
+        if (result.outcome == "read") != (result.snapshot is not None):
+            raise ServiceError("invalid_result", "")
+        return payload
+
+    def _invoke_replace_user(self, args):
+        try:
+            result = self.handler.replace_user(args.expected_revision, args.changes)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.config/editor@2", "ReplaceUser")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_ConfigEditorV2ReplaceUserResult, _write_oa_config_editor_v2_replace_user_result, _read_oa_config_editor_v2_replace_user_result, "UserReplaceResultV2", result)
+        return payload
 
 
 class ConfigObserverV2:
@@ -5415,6 +6262,17 @@ class ConfigObserverV2:
         exists. failed ends observation with cause. wait_ms is 0..30000 and
         cursor at most 512 bytes. Cancellation ends the wait only. Observation
         remains caller-authorized and keeps no process override binding."""
+        raise NotImplementedError
+
+    def observe_keys(self, names: list[str], cursor: str, wait_ms: int) -> ConfigObservationV2:
+        """Observe the named keys alone. It answers when a named key's effective
+        value, lock or pending state changes, or when wait_ms passes; a change
+        to another key does not wake it. The snapshot holds the named keys alone
+        and changed is a subset of names. Unchanged carries the current revision
+        cursor, so the next call does not replay changes to other keys. The
+        cursor is Observe's revision cursor, and each method accepts the
+        other's. A runtime without this method answers unknown_method; the
+        caller then uses Observe and filters on changed."""
         raise NotImplementedError
 
 
@@ -5432,8 +6290,7 @@ class ConfigObserverV2Client(ConfigObserverV2):
         _args.wait_ms = wait_ms
         _arguments = _service_encode(_write_oa_config_observer_v2_observe_arguments, _args, 1)
         _service_decode(_read_oa_config_observer_v2_observe_arguments, _arguments, 1)
-        _request = _service_request("abstraction.config/observer@2", "Observe", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.config/observer@2", "Observe")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.config/observer@2", "Observe", _arguments), "abstraction.config/observer@2", "Observe")
         _result = _service_decode(_read_oa_config_observer_v2_observe_result, _payload, 1)
         return _result.value
 
@@ -5450,8 +6307,123 @@ class ConfigObserverV2Client(ConfigObserverV2):
                 return _observe_page
         return _ObservePages()
 
+    def observe_keys(self, names: list[str], cursor: str, wait_ms: int) -> ConfigObservationV2:
+        _service_check("list<string>", names)
+        _service_check("string", cursor)
+        _service_check("i64", wait_ms)
+        _args = _ConfigObserverV2ObserveKeysArguments()
+        _args.names = names
+        _args.cursor = cursor
+        _args.wait_ms = wait_ms
+        _arguments = _service_encode(_write_oa_config_observer_v2_observe_keys_arguments, _args, 1)
+        _service_decode(_read_oa_config_observer_v2_observe_keys_arguments, _arguments, 1)
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.config/observer@2", "ObserveKeys", _arguments), "abstraction.config/observer@2", "ObserveKeys")
+        _result = _service_decode(_read_oa_config_observer_v2_observe_keys_result, _payload, 1)
+        return _result.value
 
-CONFIG_CATALOGUE_JSON = "[{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep cached objects up to this size.\",\"group\":\"storage\",\"key\":\"cache_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"},{\"bytes\":68719476736,\"kind\":\"bytes\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854775807,\"min\":0}},{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep cached objects for this long.\",\"group\":\"storage\",\"key\":\"cache_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":604800000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"},{\"duration_ms\":7776000000,\"kind\":\"duration\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854,\"min\":0}},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"duration_ms\":864000000,\"kind\":\"duration\"},\"description\":\"Keep temporary objects for this long.\",\"group\":\"storage\",\"key\":\"tmp_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":86400000,\"kind\":\"duration\"},{\"duration_ms\":864000000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"}],\"range\":{\"max\":9223372036854,\"min\":1}},{\"allows_unlimited\":true,\"apply\":\"live\",\"default_description\":\"10% of the drive, at most 4 GB\",\"description\":\"Keep logs up to this size.\",\"group\":\"storage\",\"key\":\"logs_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":1073741824,\"kind\":\"bytes\"},{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854775807,\"min\":0}},{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep logs for this long.\",\"group\":\"storage\",\"key\":\"logs_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":604800000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"},{\"duration_ms\":7776000000,\"kind\":\"duration\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854,\"min\":0}},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"boolean\":true,\"kind\":\"boolean\"},\"description\":\"Start a closed agent to answer a question.\",\"group\":\"messages\",\"key\":\"messages_start_questions\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"kind\":\"boolean\"},\"description\":\"Start a closed agent for a note.\",\"group\":\"messages\",\"key\":\"messages_start_notes\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"choices\":[\"1\",\"2\",\"4\"],\"default\":{\"choice\":\"1\",\"kind\":\"choice\"},\"description\":\"Limit each agent to this many starts each hour.\",\"group\":\"messages\",\"key\":\"messages_start_per_hour\",\"kind\":\"choice\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"choice\":\"1\",\"kind\":\"choice\"},{\"choice\":\"2\",\"kind\":\"choice\"},{\"choice\":\"4\",\"kind\":\"choice\"}]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"kind\":\"boolean\"},\"description\":\"Open the agent's app when it cannot start for a message.\",\"group\":\"messages\",\"key\":\"messages_start_open_app\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"boolean\":true,\"kind\":\"boolean\"},\"description\":\"Keep saved prompt data for faster replies.\",\"group\":\"models\",\"key\":\"prompt_cache_persist\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"bytes\":4294967296,\"kind\":\"bytes\"},\"description\":\"Keep saved prompt data up to this size.\",\"group\":\"models\",\"key\":\"prompt_cache_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":2147483648,\"kind\":\"bytes\"},{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":8589934592,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"}],\"range\":{\"max\":9223372036854775807,\"min\":1}},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"Context each conversation gets, for each local model.\",\"group\":\"models\",\"key\":\"model_context\",\"kind\":\"text_map\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"restart\",\"description\":\"Network job store address.\",\"group\":\"downloads\",\"key\":\"nas_store\",\"kind\":\"text\",\"lockable\":false,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"Download delegates that are switched off, with their reasons.\",\"group\":\"downloads\",\"key\":\"disabled_download_delegates\",\"kind\":\"text_map\",\"lockable\":false,\"lowest_location\":\"machine\",\"presets\":[]}]"
+    def observe_keys_pages(self, names: list[str], cursor: str, wait_ms: int):
+        if type(wait_ms) is not int or not 0 <= wait_ms <= 30000:
+            raise ValueError("observe wait_ms is 0..30000")
+        _observe_client = self
+        class _ObservePages:
+            def __iter__(self): return self
+            def __next__(self):
+                nonlocal cursor
+                _observe_page = _observe_client.observe_keys(names, cursor, wait_ms)
+                cursor = _observe_page.cursor
+                return _observe_page
+        return _ObservePages()
+
+
+class ConfigObserverV2Dispatcher:
+    """Answers abstraction.config/observer@2 frames with handler, an object with ConfigObserverV2's methods.
+
+    Every argument is decoded and validated before the handler is called.
+    A handler's ServiceError becomes the reply's code and message; any other
+    exception reads internal and is written to standard error, and a
+    result the contract refuses reads invalid_result. A handler method
+    ready() returning (bool, str), and describe_metadata() returning
+    (guarantees, capabilities), feed endpoint@1 Describe.
+    """
+
+    def __init__(self, handler):
+        self.handler = handler
+
+    def service_contract(self):
+        """The wire name serve_endpoint routes this dispatcher's frames by."""
+        return "abstraction.config/observer@2"
+
+    def describe_service(self):
+        """(contract, ready, why) as abstraction.facade/endpoint@1 Describe lists it."""
+        ready = getattr(self.handler, "ready", None)
+        if ready is None:
+            return "abstraction.config/observer@2", True, ""
+        ok, why = ready()
+        return "abstraction.config/observer@2", bool(ok), "" if ok else why
+
+    def describe_service_metadata(self):
+        """The handler's optional (guarantees, capabilities) display facts."""
+        metadata = getattr(self.handler, "describe_metadata", None)
+        return metadata() if metadata is not None else ([], {})
+
+    def write_frame(self, frame):
+        request = _service_payload(frame)
+        if request.service != "abstraction.config/observer@2":
+            raise DispatchError("unknown_service")
+        if request.method == "Observe":
+            raise DispatchError("wrong_mode")
+        if request.method == "ObserveKeys":
+            raise DispatchError("wrong_mode")
+        raise DispatchError("unknown_method")
+
+    def exchange_frame(self, frame, closed=None):
+        """Answers frame. closed, a threading.Event the receiver sets when the
+        caller's connection closes, and the frame's timeout_ms make the
+        CallContext the handler reads through call_context()."""
+        request = _service_payload(frame)
+        if request.service == "abstraction.facade/endpoint@1":
+            return _describe_endpoint(request, "", "", (self,))
+        if request.service != "abstraction.config/observer@2":
+            return _service_reply(request, "", DispatchError("unknown_service"))
+        token = _CALL.set(_call_context(request, closed))
+        try:
+            if request.method == "Observe":
+                args = _service_decode(_read_oa_config_observer_v2_observe_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_observe(args))
+            if request.method == "ObserveKeys":
+                args = _service_decode(_read_oa_config_observer_v2_observe_keys_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_observe_keys(args))
+            raise DispatchError("unknown_method")
+        except (ServiceError, DispatchError, Refusal) as error:
+            failure = error
+        finally:
+            _CALL.reset(token)
+        return _service_reply(request, "", failure)
+
+    def _invoke_observe(self, args):
+        try:
+            result = self.handler.observe(args.cursor, args.wait_ms)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.config/observer@2", "Observe")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_ConfigObserverV2ObserveResult, _write_oa_config_observer_v2_observe_result, _read_oa_config_observer_v2_observe_result, "ConfigObservationV2", result)
+        return payload
+
+    def _invoke_observe_keys(self, args):
+        try:
+            result = self.handler.observe_keys(args.names, args.cursor, args.wait_ms)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.config/observer@2", "ObserveKeys")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_ConfigObserverV2ObserveKeysResult, _write_oa_config_observer_v2_observe_keys_result, _read_oa_config_observer_v2_observe_keys_result, "ConfigObservationV2", result)
+        return payload
+
+
+CONFIG_CATALOGUE_JSON = "[{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep cached objects up to this size.\",\"group\":\"storage\",\"key\":\"cache_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"},{\"bytes\":68719476736,\"kind\":\"bytes\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854775807,\"min\":0}},{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep cached objects for this long.\",\"group\":\"storage\",\"key\":\"cache_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":604800000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"},{\"duration_ms\":7776000000,\"kind\":\"duration\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854,\"min\":0}},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"duration_ms\":864000000,\"kind\":\"duration\"},\"description\":\"Keep temporary objects for this long.\",\"group\":\"storage\",\"key\":\"tmp_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":86400000,\"kind\":\"duration\"},{\"duration_ms\":864000000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"}],\"range\":{\"max\":9223372036854,\"min\":1}},{\"allows_unlimited\":true,\"apply\":\"live\",\"default\":{\"kind\":\"unlimited\"},\"description\":\"Limit the space each app's stored content uses.\",\"group\":\"storage\",\"key\":\"storage_app_budget\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":1073741824,\"kind\":\"bytes\"},{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854775807,\"min\":1}},{\"allows_unlimited\":true,\"apply\":\"live\",\"default_description\":\"10% of the drive, at most 4 GB\",\"description\":\"Keep logs up to this size.\",\"group\":\"storage\",\"key\":\"logs_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":1073741824,\"kind\":\"bytes\"},{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854775807,\"min\":0}},{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep logs for this long.\",\"group\":\"storage\",\"key\":\"logs_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":604800000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"},{\"duration_ms\":7776000000,\"kind\":\"duration\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854,\"min\":0}},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"boolean\":true,\"kind\":\"boolean\"},\"description\":\"Start a closed agent to answer a question.\",\"group\":\"messages\",\"key\":\"messages_start_questions\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"kind\":\"boolean\"},\"description\":\"Start a closed agent for a note.\",\"group\":\"messages\",\"key\":\"messages_start_notes\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"choices\":[\"1\",\"2\",\"4\"],\"default\":{\"choice\":\"1\",\"kind\":\"choice\"},\"description\":\"Limit each agent to this many starts each hour.\",\"group\":\"messages\",\"key\":\"messages_start_per_hour\",\"kind\":\"choice\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"choice\":\"1\",\"kind\":\"choice\"},{\"choice\":\"2\",\"kind\":\"choice\"},{\"choice\":\"4\",\"kind\":\"choice\"}]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"kind\":\"boolean\"},\"description\":\"Open the agent's app when it cannot start for a message.\",\"group\":\"messages\",\"key\":\"messages_start_open_app\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"boolean\":true,\"kind\":\"boolean\"},\"description\":\"Keep saved prompt data for faster replies.\",\"group\":\"models\",\"key\":\"prompt_cache_persist\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"bytes\":4294967296,\"kind\":\"bytes\"},\"description\":\"Keep saved prompt data up to this size.\",\"group\":\"models\",\"key\":\"prompt_cache_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":2147483648,\"kind\":\"bytes\"},{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":8589934592,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"}],\"range\":{\"max\":9223372036854775807,\"min\":1}},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"A new value clears saved prompt data.\",\"group\":\"models\",\"key\":\"prompt_cache_clear\",\"kind\":\"text\",\"lockable\":false,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"Context each conversation gets, for each local model.\",\"group\":\"models\",\"key\":\"model_context\",\"kind\":\"text_map\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"restart\",\"deprecated\":\"Ignored since 0.9.0. The download archive folder is the network folder downloads use.\",\"description\":\"Network job store address.\",\"group\":\"downloads\",\"key\":\"nas_store\",\"kind\":\"text\",\"lockable\":false,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"Folder of the download archive, which downloads check first and keep a copy in.\",\"group\":\"downloads\",\"key\":\"download.archive_folder\",\"kind\":\"text\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"Download delegates that are switched off, with their reasons.\",\"group\":\"downloads\",\"key\":\"disabled_download_delegates\",\"kind\":\"text_map\",\"lockable\":false,\"lowest_location\":\"machine\",\"presets\":[]}]"
 
 
 def validate_config_value(v):
@@ -5556,8 +6528,8 @@ _NAMED_RECORDS = {
     "UserSnapshotV2": (UserSnapshotV2, [("entries", "list<Entry>", "never"), ("revision", "string", "never"), ]),
     "UserReadResultV2": (UserReadResultV2, [("outcome", "enum", "never"), ("snapshot", "UserSnapshotV2", "absent"), ("problem", "KeyProblem", "absent"), ("corrupt_offset", "i64", "zero"), ("refusal", "OAImported0", "absent"), ]),
     "UserReplaceResultV2": (UserReplaceResultV2, [("outcome", "enum", "never"), ("snapshot", "UserSnapshotV2", "absent"), ("refused", "list<KeyProblem>", "zero"), ("corrupt_offset", "i64", "zero"), ("refusal", "OAImported0", "absent"), ]),
-    "ConfigObservationV2": (ConfigObservationV2, [("outcome", "enum", "never"), ("cursor", "string", "never"), ("snapshot", "ReadResult", "absent"), ("problem", "KeyProblem", "absent"), ("corrupt_offset", "i64", "zero"), ("corrupt_source", "ConfigSource", "absent"), ("refusal", "OAImported0", "absent"), ("age_ms", "i64", "absent"), ("cause", "string", "zero"), ]),
-    "DescribeResult": (DescribeResult, [("outcome", "enum", "never"), ("descriptors", "list<KeyDescriptor>", "never"), ("refusal", "OAImported0", "absent"), ]),
+    "ConfigObservationV2": (ConfigObservationV2, [("outcome", "enum", "never"), ("cursor", "string", "never"), ("snapshot", "ReadResult", "absent"), ("problem", "KeyProblem", "absent"), ("corrupt_offset", "i64", "zero"), ("corrupt_source", "ConfigSource", "absent"), ("refusal", "OAImported0", "absent"), ("age_ms", "i64", "absent"), ("cause", "string", "zero"), ("changed", "list<string>", "zero"), ]),
+    "DescribeResult": (DescribeResult, [("outcome", "enum", "never"), ("descriptors", "list<KeyDescriptor>", "never"), ("refusal", "OAImported0", "absent"), ("mechanism", "enum", "absent"), ]),
 }
 
 

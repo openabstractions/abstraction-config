@@ -54,7 +54,7 @@ func host(t *testing.T, configure ...func(*Host)) (*Host, *client.Client) {
 			t.Error("host did not stop")
 		}
 	})
-	return h, client.New(endpoint)
+	return h, client.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
 }
 func TestReadExistingProviderAndExplicitRun(t *testing.T) {
 	requireProgramProof(t)
@@ -66,21 +66,21 @@ func TestReadExistingProviderAndExplicitRun(t *testing.T) {
 	}
 	t.Setenv("ABSTRACTION_STORE", "host-run-must-not-leak")
 	_, c := host(t)
-	snapshot, err := c.ReadWithOverrides(wire.RunOverrides{})
+	snapshot, err := c.Read(wire.RunOverrides{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if snapshot.Store != "user-store" || snapshot.Origins.Store.Rung != config.User || snapshot.Origins.Store.Path != path || snapshot.Off["nas"] != "maintenance" || snapshot.Stamp != want.Stamp() {
 		t.Fatalf("wrong provider answer: %+v", snapshot)
 	}
-	overridden, err := c.ReadWithOverrides(wire.RunOverrides{Store: "caller-run"})
+	overridden, err := c.Read(wire.RunOverrides{Store: "caller-run"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if overridden.Store != "caller-run" || overridden.Origins.Store.Rung != config.Environment || overridden.Origins.Store.Path != "" || overridden.Origins.NasStore.Rung != config.User {
 		t.Fatalf("wrong override provenance: %+v", overridden)
 	}
-	same, err := c.ReadWithOverrides(wire.RunOverrides{Store: "user-store"})
+	same, err := c.Read(wire.RunOverrides{Store: "user-store"})
 	if err != nil || same.Stamp != snapshot.Stamp || same.Origins.Store.Rung != config.Environment {
 		t.Fatalf("stamp followed provenance: %+v %v", same, err)
 	}
@@ -88,7 +88,7 @@ func TestReadExistingProviderAndExplicitRun(t *testing.T) {
 	if err := config.Save(path, want); err != nil {
 		t.Fatal(err)
 	}
-	changed, err := c.ReadWithOverrides(wire.RunOverrides{})
+	changed, err := c.Read(wire.RunOverrides{})
 	if err != nil || changed.Store != want.Store {
 		t.Fatalf("stale client/provider answer: %+v %v", changed, err)
 	}
@@ -101,7 +101,7 @@ func TestWrongUserRefusedBeforeProvider(t *testing.T) {
 		h.owner = "not-the-bound-principal"
 		h.load = func(map[string]string) (config.Config, error) { reads.Add(1); return config.Config{}, nil }
 	})
-	_, err := c.ReadWithOverrides(wire.RunOverrides{})
+	_, err := c.Read(wire.RunOverrides{})
 	var refusal *wire.ServiceError
 	if !errors.As(err, &refusal) || refusal.Code != "wrong_user" || reads.Load() != 0 {
 		t.Fatalf("refusal=%v provider reads=%d", err, reads.Load())
@@ -141,8 +141,8 @@ func TestUnknownFieldRefusedBeforeProvider(t *testing.T) {
 }
 func TestAbsentDoesNotFallback(t *testing.T) {
 	isolated(t)
-	c := client.New(listen.Endpoint(fmt.Sprintf("config-absent-%d-%d", os.Getpid(), serial.Add(1))))
-	_, err := c.Read()
+	c := client.NewWithTransport(listen.FrameClient{Endpoint: listen.Endpoint(fmt.Sprintf("config-absent-%d-%d", os.Getpid(), serial.Add(1)))})
+	_, err := c.Read(wire.RunOverrides{})
 	if err == nil {
 		t.Fatal("absent service silently returned local configuration")
 	}
@@ -158,7 +158,7 @@ func TestMalformedSourceUsesProviderFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, c := host(t)
-	got, err := c.ReadWithOverrides(wire.RunOverrides{})
+	got, err := c.Read(wire.RunOverrides{})
 	if err != nil {
 		t.Fatal(err)
 	}

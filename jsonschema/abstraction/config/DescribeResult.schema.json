@@ -250,6 +250,9 @@
       "maxItems": 64,
       "type": "array"
     },
+    "mechanism": {
+      "type": "string"
+    },
     "outcome": {
       "enum": [
         "read",
