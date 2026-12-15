@@ -1,2 +1,2 @@
-# Recorded wire transcripts must survive checkout byte-for-byte.
-testdata/scenarios/*.expected -text
+# Tests compare files byte for byte. A checkout on Windows keeps LF.
+* text=auto eol=lf
