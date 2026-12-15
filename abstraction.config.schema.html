@@ -7,7 +7,7 @@
 
 <main>
 <nav class="site" aria-label="Primary navigation"><a class="name" href="index.html">OpenAbstractions</a>
-<a href="adopt.html">Adopt</a><a href="cases.html">Cases</a><span class="nav-devs-label">for developers</span><a href="reference.html">Reference</a><a href="coverage.html">Coverage</a><a href="catalogue.html">Catalogue</a><a href="https://github.com/openabstractions">GitHub</a></nav>
+<a href="adopt.html">Adopt</a><a href="cases.html">Cases</a><a href="whats-new.html">What's new</a><span class="nav-devs-label">for developers</span><a href="reference.html">Reference</a><a href="coverage.html">Coverage</a><a href="catalogue.html">Catalogue</a><a href="https://github.com/openabstractions">GitHub</a></nav>
 
 
 <h1>Schema</h1>
@@ -15,13 +15,13 @@
 <p>Definition: <code>abstraction.config</code></p>
 <nav aria-label="Schema sections" class="meta"><a href="#service-ConfigReader">ConfigReader</a> · <a href="#service-ConfigEditor">ConfigEditor</a> · <a href="#service-ConfigObserver">ConfigObserver</a> · <a href="#service-ConfigReaderV2">ConfigReaderV2</a> · <a href="#service-ConfigEditorV2">ConfigEditorV2</a> · <a href="#service-ConfigObserverV2">ConfigObserverV2</a> · <a href="#types">Types</a> · <a href="#structs">Fields</a> · <a href="#enums">Enumerations</a> · <a href="#constants">Constants</a> · <a href="#encoding">Encoding</a> · <a href="#refusals">Refusals</a></nav>
 <h2 id="service-ConfigReader">Service <code>ConfigReader</code> <span class="tag">[DEF-S1]</span></h2>
-<p>Per-user configuration read service. Caller identity is checked independently of overrides.</p>
+<p>Per-user settings read service. Caller identity is checked independently of overrides.</p>
 <p>Wire identity: <code>abstraction.config/reader@1</code></p>
 <p>Handler error codes, declared by <code>reader_error_codes</code>: <code>storage_unavailable</code>, <code>caller_unavailable</code>, <code>identity_required</code>, <code>wrong_user</code>. Generated bindings name each as a ServiceErrorCode member beside the dispatcher's own codes.</p>
 <p>Multiple services share this namespace. Generated ServiceName (Go) and service_name (C++/Python) validate the request envelope and version before returning its service identity for routing. Go ServiceMethod returns the service and method routing pair through the same strict decoder, exposing no arguments. The selected generated dispatcher validates the method and typed arguments; these selectors do not authorize callers or establish a handler outcome.</p>
 <p>Frames carry version, service, method and typed arguments. Transport owns framing, associated exchanges, deadlines and connections. Unknown version/service/method and malformed arguments are rejected before invoking a handler. One-way WriteFrame success means local submission, not remote acceptance or persistence.</p>
 <p>Request-response methods use ExchangeFrame. Replies carry version, service, method, ok and payload; success payload contains typed value (or an empty object for void). Error payload contains nonempty code and message, which may be empty. ServiceError preserves unknown codes. Unexpected handler failures become internal without private details; invalid results become invalid_result. Clients validate reply identity and result before exposing it. A malformed frame or transport failure remains a local error; the transport must associate each response with its exchange. C++ dispatchers are pure protocol bindings, not listening servers.</p>
-<p>Read same-user machine/user configuration with explicit caller run overrides. No writes, watch or provider fallback.</p>
+<p>Read same-user machine/user settings with explicit caller run overrides. No writes, watch or provider fallback.</p>
 <h3><code>Read</code></h3><p><code>request-response</code> <code>Snapshot</code> · readonly <span class="tag">[DEF-S3]</span></p><ul>
 <li>Argument 1: <code>RunOverrides</code> <code>overrides</code> (required, including zero/false/empty)</li>
 </ul>
@@ -32,7 +32,7 @@
 <p>Multiple services share this namespace. Generated ServiceName (Go) and service_name (C++/Python) validate the request envelope and version before returning its service identity for routing. Go ServiceMethod returns the service and method routing pair through the same strict decoder, exposing no arguments. The selected generated dispatcher validates the method and typed arguments; these selectors do not authorize callers or establish a handler outcome.</p>
 <p>Frames carry version, service, method and typed arguments. Transport owns framing, associated exchanges, deadlines and connections. Unknown version/service/method and malformed arguments are rejected before invoking a handler. One-way WriteFrame success means local submission, not remote acceptance or persistence.</p>
 <p>Request-response methods use ExchangeFrame. Replies carry version, service, method, ok and payload; success payload contains typed value (or an empty object for void). Error payload contains nonempty code and message, which may be empty. ServiceError preserves unknown codes. Unexpected handler failures become internal without private details; invalid results become invalid_result. Clients validate reply identity and result before exposing it. A malformed frame or transport failure remains a local error; the transport must associate each response with its exchange. C++ dispatchers are pure protocol bindings, not listening servers.</p>
-<p>Read only the authenticated service user&#39;s persisted rung. No environment or machine merge. Missing storage is empty; corrupt, unsupported or unavailable storage returns storage_unavailable.</p>
+<p>Read only the authenticated service user&#39;s persisted location. No environment or machine merge. Missing storage is empty; corrupt, unsupported or unavailable storage returns storage_unavailable.</p>
 <h3><code>ReadUser</code></h3><p><code>request-response</code> <code>UserSnapshot</code> · readonly <span class="tag">[DEF-S3]</span></p><ul>
 </ul>
 <p>Compare the opaque revision and replace atomically through the selected conditional-write store. Stale revision returns conflict. Empty revision is invalid_revision. Storage failures return storage_unavailable. A configured edit policy is evaluated after same-account proof and before storage access: refusal returns forbidden and a failed decision returns unavailable. A canceled wait leaves write outcome unresolved; reread rather than blindly retry.</p>

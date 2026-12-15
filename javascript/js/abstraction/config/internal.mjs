@@ -2086,7 +2086,7 @@ export function newOrigin() {
   return { rung: "", path: "" };
 }
 
-// Provenance for every configuration key, including default answers.
+// Provenance for every settings key, including default answers.
 export function newOrigins() {
   return { nasStore: newOrigin(), store: newOrigin(), logSink: newOrigin(), logService: newOrigin(), off: newOrigin() };
 }
@@ -2098,7 +2098,7 @@ export function newSnapshot() {
   return { nasStore: "", store: "", logSink: "", logService: "", off: {}, origins: newOrigins(), stamp: "" };
 }
 
-// User-rung overrides only. Empty values clear overrides; machine and run
+// User-location overrides only. Empty values clear overrides; machine and run
 // values never enter this record. The configuration backing-file path is
 // selected by the service; path-valued settings grant no provider storage
 // authority.
@@ -2106,9 +2106,9 @@ export function newUserSettings() {
   return { nasStore: "", store: "", logSink: "", logService: "", off: {} };
 }
 
-// Normalized user-rung content and an opaque content revision. A missing file
-// yields empty values; unreadable or unsupported storage is refused. Revision
-// may recur when identical content is restored.
+// Normalized user-location content and an opaque content revision. A missing
+// file yields empty values; unreadable or unsupported storage is refused.
+// Revision may recur when identical content is restored.
 export function newUserSnapshot() {
   return { values: newUserSettings(), revision: "" };
 }
@@ -4919,7 +4919,7 @@ export const ConfigObserverV2Service = Object.freeze({wireName:"abstraction.conf
 
 /** The contract identity resolveConfigReader requests. */
 export const configReaderContract = "abstraction.config/reader@1";
-/** Bind abstraction.config/reader@1 through a facade Machine. Per-user configuration read service. */
+/** Bind abstraction.config/reader@1 through a facade Machine. Per-user settings read service. */
 export async function resolveConfigReader(machine, options = {}) {
   const {guarantees = [], scope = 'any'} = options;
   const binding = await machine.resolveService(configReaderContract, {guarantees, scope});

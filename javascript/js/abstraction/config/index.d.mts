@@ -25,7 +25,7 @@ export interface Change {
 /** Same-account [Program](https://openabstractions.github.io/reference.html#concept-identity.listener-program-need)-proven user editor on the config endpoint. The service selects its private user path once. Caller claims cannot grant authority; forbidden callers cause no storage access. Existing machine and run rungs are unaffected. */
 export declare class ConfigEditorClient {
   constructor(transport: FrameTransport);
-  /** Read only the authenticated service user's persisted rung. No environment or machine merge. Missing storage is empty; corrupt, unsupported or unavailable storage returns storage_unavailable. */
+  /** Read only the authenticated service user's persisted location. No environment or machine merge. Missing storage is empty; corrupt, unsupported or unavailable storage returns storage_unavailable. */
   readUser(): Promise<UserSnapshot>;
   /** Compare the opaque revision and replace atomically through the selected conditional-write store. Stale revision returns conflict. Empty revision is invalid_revision. Storage failures return storage_unavailable. A configured edit policy is evaluated after same-account proof and before storage access: refusal returns forbidden and a failed decision returns unavailable. A canceled wait leaves write outcome unresolved; reread rather than blindly retry. */
   replaceUser(expectedRevision: string, values: UserSettings): Promise<UserReplaceResult>;
@@ -102,10 +102,10 @@ export declare class ConfigObserverV2Client {
 
 export declare const ConfigObserverV2Service: Readonly<{ wireName: "abstraction.config/observer@2"; Client: typeof ConfigObserverV2Client }>;
 
-/** Per-user configuration read service. Caller identity is checked independently of overrides. */
+/** Per-user settings read service. Caller identity is checked independently of overrides. */
 export declare class ConfigReaderClient {
   constructor(transport: FrameTransport);
-  /** Read same-user machine/user configuration with explicit caller run overrides. No writes, watch or provider fallback. */
+  /** Read same-user machine/user settings with explicit caller run overrides. No writes, watch or provider fallback. */
   read(overrides: RunOverrides): Promise<Snapshot>;
 }
 
@@ -262,7 +262,7 @@ export interface Origin {
   path: string;
 }
 
-// Provenance for every configuration key, including default answers.
+// Provenance for every settings key, including default answers.
 export interface Origins {
   nasStore: Origin;
   store: Origin;
@@ -365,7 +365,7 @@ export interface UserReplaceResultV2 {
   refusal: dependencyRights.RefusalDetail | null;
 }
 
-// User-rung overrides only. Empty values clear overrides; machine and run
+// User-location overrides only. Empty values clear overrides; machine and run
 // values never enter this record. The configuration backing-file path is
 // selected by the service; path-valued settings grant no provider storage
 // authority.
@@ -377,9 +377,9 @@ export interface UserSettings {
   off: { [key: string]: string };
 }
 
-// Normalized user-rung content and an opaque content revision. A missing file
-// yields empty values; unreadable or unsupported storage is refused. Revision
-// may recur when identical content is restored.
+// Normalized user-location content and an opaque content revision. A missing
+// file yields empty values; unreadable or unsupported storage is refused.
+// Revision may recur when identical content is restored.
 export interface UserSnapshot {
   values: UserSettings;
   revision: string;

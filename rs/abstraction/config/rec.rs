@@ -692,7 +692,7 @@ pub struct Origin {
     pub path: ::std::string::String,
 }
 
-/// Provenance for every configuration key, including default answers.
+/// Provenance for every settings key, including default answers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Origins {
     pub nas_store: Origin,
@@ -716,7 +716,7 @@ pub struct Snapshot {
     pub stamp: ::std::string::String,
 }
 
-/// User-rung overrides only. Empty values clear overrides; machine and run
+/// User-location overrides only. Empty values clear overrides; machine and run
 /// values never enter this record. The configuration backing-file path is
 /// selected by the service; path-valued settings grant no provider storage
 /// authority.
@@ -729,9 +729,9 @@ pub struct UserSettings {
     pub off: ::std::collections::BTreeMap<::std::string::String, ::std::string::String>,
 }
 
-/// Normalized user-rung content and an opaque content revision. A missing file
-/// yields empty values; unreadable or unsupported storage is refused. Revision
-/// may recur when identical content is restored.
+/// Normalized user-location content and an opaque content revision. A missing
+/// file yields empty values; unreadable or unsupported storage is refused.
+/// Revision may recur when identical content is restored.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UserSnapshot {
     pub values: UserSettings,
@@ -7147,12 +7147,12 @@ fn service_exchange_timed<T: FrameTransport>(transport: &T, mut request: OAServi
     transport.exchange_frame_timed(&frame, &timed[..value], &timed[value + 1..]).map_err(CallError::Transport)
 }
 
-/// Per-user configuration read service. Caller identity is checked
-/// independently of overrides.
+/// Per-user settings read service. Caller identity is checked independently of
+/// overrides.
 pub trait ConfigReader {
     type Error;
-    /// Read same-user machine/user configuration with explicit caller run
-    /// overrides. No writes, watch or provider fallback.
+    /// Read same-user machine/user settings with explicit caller run overrides.
+    /// No writes, watch or provider fallback.
     fn read(&self, overrides: RunOverrides) -> ::std::result::Result<Snapshot, Self::Error>;
 }
 
@@ -7203,7 +7203,7 @@ impl<T: FrameTransport> ConfigReader for ConfigReaderClient<T> {
 /// storage access. Existing machine and run rungs are unaffected.
 pub trait ConfigEditor {
     type Error;
-    /// Read only the authenticated service user's persisted rung. No
+    /// Read only the authenticated service user's persisted location. No
     /// environment or machine merge. Missing storage is empty; corrupt,
     /// unsupported or unavailable storage returns storage_unavailable.
     fn read_user(&self) -> ::std::result::Result<UserSnapshot, Self::Error>;

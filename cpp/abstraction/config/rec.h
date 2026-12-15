@@ -612,7 +612,7 @@ struct Origin {
     std::string path;
 };
 
-// Provenance for every configuration key, including default answers.
+// Provenance for every settings key, including default answers.
 struct Origins {
     Origin nas_store;
     Origin store;
@@ -634,7 +634,7 @@ struct Snapshot {
     std::string stamp;
 };
 
-// User-rung overrides only. Empty values clear overrides; machine and run
+// User-location overrides only. Empty values clear overrides; machine and run
 // values never enter this record. The configuration backing-file path is
 // selected by the service; path-valued settings grant no provider storage
 // authority.
@@ -646,9 +646,9 @@ struct UserSettings {
     std::map<std::string, std::string> off;
 };
 
-// Normalized user-rung content and an opaque content revision. A missing file
-// yields empty values; unreadable or unsupported storage is refused. Revision
-// may recur when identical content is restored.
+// Normalized user-location content and an opaque content revision. A missing
+// file yields empty values; unreadable or unsupported storage is refused.
+// Revision may recur when identical content is restored.
 struct UserSnapshot {
     UserSettings values;
     std::string revision;
@@ -865,9 +865,10 @@ struct DescribeResult {
 // <owner>/<name>; question the pending question's id; credential the
 // credential's name; retry_after_ms the earliest useful retry in milliseconds,
 // omitted when zero. Stop asking is denied with ask none. Current carriers
-// include config@2, messages@1, registry@3, endpoint@2 and chat@3, declared in
-// config.thrift, messages.thrift, registration.thrift and inference.thrift.
-// Other services adopt it in their scheduled versions.
+// include config@2, messages@1, registry@3, endpoint@2, chat@3 and models@1,
+// declared in config.thrift, messages.thrift, registration.thrift,
+// inference.thrift and models.thrift. Other services adopt it in their
+// scheduled versions.
 struct EndpointRefusalDetail {
     std::string source;
     EndpointRefusalDecision decision{};

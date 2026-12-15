@@ -275,7 +275,7 @@ class Origin:
 
 @dataclasses.dataclass(kw_only=True)
 class Origins:
-    """Provenance for every configuration key, including default answers."""
+    """Provenance for every settings key, including default answers."""
 
     nas_store: Origin = dataclasses.field(default_factory=Origin)
     store: Origin = dataclasses.field(default_factory=Origin)
@@ -301,7 +301,7 @@ class Snapshot:
 
 @dataclasses.dataclass(kw_only=True)
 class UserSettings:
-    """User-rung overrides only. Empty values clear overrides; machine and run
+    """User-location overrides only. Empty values clear overrides; machine and run
     values never enter this record. The configuration backing-file path is
     selected by the service; path-valued settings grant no provider storage
     authority."""
@@ -315,9 +315,9 @@ class UserSettings:
 
 @dataclasses.dataclass(kw_only=True)
 class UserSnapshot:
-    """Normalized user-rung content and an opaque content revision. A missing file
-    yields empty values; unreadable or unsupported storage is refused. Revision
-    may recur when identical content is restored."""
+    """Normalized user-location content and an opaque content revision. A missing
+    file yields empty values; unreadable or unsupported storage is refused.
+    Revision may recur when identical content is restored."""
 
     values: UserSettings = dataclasses.field(default_factory=UserSettings)
     revision: str = ""
@@ -5614,12 +5614,12 @@ _SERVICE_RECORDS = {
 
 
 class ConfigReader:
-    """Per-user configuration read service. Caller identity is checked
-    independently of overrides."""
+    """Per-user settings read service. Caller identity is checked independently of
+    overrides."""
 
     def read(self, overrides: RunOverrides) -> Snapshot:
-        """Read same-user machine/user configuration with explicit caller run
-        overrides. No writes, watch or provider fallback."""
+        """Read same-user machine/user settings with explicit caller run overrides.
+        No writes, watch or provider fallback."""
         raise NotImplementedError
 
 
@@ -5720,7 +5720,7 @@ class ConfigEditor:
     storage access. Existing machine and run rungs are unaffected."""
 
     def read_user(self) -> UserSnapshot:
-        """Read only the authenticated service user's persisted rung. No
+        """Read only the authenticated service user's persisted location. No
         environment or machine merge. Missing storage is empty; corrupt,
         unsupported or unavailable storage returns storage_unavailable."""
         raise NotImplementedError

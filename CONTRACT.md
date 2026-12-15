@@ -124,7 +124,7 @@ the same four strings and `off` map as settings.
 **[CFG-W6] The user backing file is chosen, not supplied.** The service
 MUST select its user-location path at startup; no request MUST supply that
 path. The service MUST create that path's directory before observing, so a
-profile with no configuration directory is observable.
+profile with no settings directory is observable.
 
 **[CFG-W7] Reading the user location.** `ReadUser` MUST return user values
 and an opaque normalized-content revision, excluding the machine and
@@ -258,7 +258,7 @@ prompt envelope and keeps none, and the size bounds the persisted store. The
 Panel offers a toggle and a size chooser. `prompt_cache_clear` is Clear
 (batch-2 ruling of 2026-12-05, item 3): the Panel writes a fresh token, and
 on each new token the model host removes every persisted envelope and its
-RAM tier; engine slots drop at the engine's next unload. In 0.9.0 Clear
+RAM layer; engine slots drop at the engine's next unload. In 0.9.0 Clear
 covers the whole account.
 
 `model_context` maps a local model family to the person's per-conversation
@@ -272,11 +272,11 @@ refused read.
 `download.archive_folder` is the download archive's folder, a text path
 (architect ruling 2026-11-23, B3; download.thrift `archive_folder_setting`).
 The Panel's Download archive row writes it; the runtime reads it through its
-own config service, and the archive refuses a device path or a drive's root
-as its folder. `nas_store`, the retired job-folder NAS backend's address,
+own settings service, and the archive refuses a device path or a drive's root
+as its folder. `nas_store`, the removed job-folder NAS implementation's address,
 stays in `config.thrift` and in the catalogue with its `deprecated` reason;
 the runtime ignores it with one log line per start, and it leaves at
-config's next major version.
+the next major version of this service.
 
 **[CFG-X1] Values carry no secret; delivery to a provider is a grant.** A
 runtime-designated provider reads only its exact registered keys under
@@ -285,7 +285,7 @@ MUST establish designation; a supplied provider name or role is not proof.
 Absent native designation MUST refuse. Ordinary application read gating is
 deferred; settings never contain credentials or permission decisions.
 A key read never raises a question; a read without a rule is refused.
-A remote or paired peer's key read keeps the ordinary decision path.
+A remote or paired peer's key read keeps the ordinary rights check path.
 
 An application's own key (CFG-S2) carries no secret and no permission
 decision. The person writes it through `editor@2` `ReplaceUser`. An operator
@@ -423,7 +423,7 @@ gate. A lock or pending-state change changes the effective revision. A restart
 key differing from the consumer's actually admitted startup snapshot is
 `pending`; neither process overrides nor caller-supplied claims enter its
 cursor. The observer has no periodic polling, revision-history store or
-restore API. The invalidation source polls a configuration folder on a remote
+restore API. The invalidation source polls a settings folder on a remote
 or FUSE filesystem every second (WATCH-S2).
 The lazy NAS executor publishes its admitted value after successful share
 preparation. That publication invalidates the same native observation gate.
@@ -506,7 +506,7 @@ outside the service while `Observe` waits.
   `ObserveTypedKeysContext` then follows `Observe` and filters on `changed`.
 
 Held by `TestObserveKeysWakesOnlyForANamedKey` and
-`TestObserveKeysAndObserveShareOneCursor` on a real config host in
+`TestObserveKeysAndObserveShareOneCursor` on a real settings host in
 [`go/service/`](go/service/), and by
 `TestObserveKeysFallsBackToObserveFilteredOnChanged` in
 [`go/client/`](go/client/).
