@@ -24,7 +24,7 @@ func typedEntry(t *testing.T, entries []wire.Entry, key string) wire.Entry {
 }
 
 func TestRetiredPromptCacheKeysPreserveStoredContent(t *testing.T) {
-	expected := []string{"cache_max_use", "cache_max_retention", "tmp_max_retention", "storage_app_budget", "logs_max_use", "logs_max_retention", "messages_start_questions", "messages_start_notes", "messages_start_per_hour", "messages_start_open_app", "prompt_cache_persist", "prompt_cache_max_use", "prompt_cache_clear", "model_context", "nas_store", "download.archive_folder", "disabled_download_delegates"}
+	expected := []string{"cache_max_use", "cache_max_retention", "tmp_max_retention", "storage_app_budget", "logs_max_use", "logs_max_retention", "messages_start_questions", "messages_start_notes", "messages_start_per_hour", "messages_start_open_app", "prompt_cache_persist", "prompt_cache_max_use", "prompt_cache_clear", "model_context", "nas_store", "download.archive_folder", "storage.local_store_roots", "disabled_download_delegates"}
 	descriptors := wire.ConfigKeyDescriptors()
 	if len(descriptors) != len(expected) {
 		t.Fatalf("catalogue size: %d", len(descriptors))
