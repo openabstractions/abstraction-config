@@ -20,7 +20,7 @@ type Observer struct {
 // waiting limits. An observation's call limit covers its wait (CFG-W12); the
 // caller bounds the whole call with ctx.
 func NewObserverWithTransport(transport listen.FrameClient) *Observer {
-	c := &Observer{transport: transport.WithDefaults(listen.DefaultFrameTimeout, 1<<20)}
+	c := &Observer{transport: transport.WithDefaults(0, 1<<20)}
 	if transport.Endpoint == "" && transport.Dialer == nil {
 		c.initErr = emptyEndpointError()
 	}

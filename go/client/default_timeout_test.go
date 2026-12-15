@@ -24,21 +24,21 @@ func TestClientsRetainCallerTimeout(t *testing.T) {
 	}
 }
 
-// The observation wrapper still supplies a margin for a positive wait.
-// A longer transport limit or a zero wait keeps the base transport limit.
+// An observation adds its wait to a caller's limit; a client without a limit
+// keeps none.
 func TestObserveCallLimitCoversItsWait(t *testing.T) {
-	short := NewWithTransport(listen.FrameClient{Endpoint: "endpoint"}).transport
-	if got := observeTransport(short, 25000).Timeout; got != 25*time.Second+listen.DefaultFrameTimeout {
-		t.Fatalf("a 25 s observation waits %v", got)
+	none := NewWithTransport(listen.FrameClient{Endpoint: "endpoint"}).transport
+	if got := observeTransport(none, 25000).Timeout; got != 0 {
+		t.Fatalf("a 25 s observation without a caller limit got %v", got)
 	}
-	if got := observeTransport(short, 0).Timeout; got != 0 {
-		t.Fatalf("a zero wait waits %v", got)
+	caller := listen.FrameClient{Endpoint: "endpoint", Timeout: time.Minute}
+	if got := observeTransport(caller, 25000).Timeout; got != time.Minute+25*time.Second {
+		t.Fatalf("a caller's minute with a 25 s observation became %v", got)
 	}
-	long := listen.FrameClient{Endpoint: "endpoint", Timeout: time.Minute}
-	if got := observeTransport(long, 25000).Timeout; got != time.Minute {
-		t.Fatalf("an explicit longer limit became %v", got)
+	if got := observeTransport(caller, 0).Timeout; got != time.Minute {
+		t.Fatalf("a zero wait changed the caller's limit to %v", got)
 	}
-	if short.Timeout != 0 {
+	if caller.Timeout != time.Minute {
 		t.Fatal("deriving an observation's limit changed the client's own")
 	}
 }

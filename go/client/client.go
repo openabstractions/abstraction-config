@@ -13,15 +13,11 @@ import (
 	"github.com/openabstractions/abstraction-identity/listen"
 )
 
-// observeTransport is transport with a call limit that covers an
-// observation's wait of waitMS milliseconds: the runtime's default call budget
-// (ipc_default_call_budget_ms) plus that wait, whenever the transport's own
-// limit is shorter (CFG-W12).
+// observeTransport is transport with a caller's time limit extended by an
+// observation's wait of waitMS milliseconds; a transport without a limit
+// keeps none.
 func observeTransport(transport listen.FrameClient, waitMS int64) listen.FrameClient {
-	if limit := listen.DefaultFrameTimeout + time.Duration(waitMS)*time.Millisecond; waitMS > 0 && transport.Timeout < limit {
-		transport.Timeout = limit
-	}
-	return transport
+	return transport.WithWait(time.Duration(waitMS) * time.Millisecond)
 }
 
 // emptyEndpointError is the refusal of a client bound to no endpoint.
@@ -38,7 +34,7 @@ type Client struct {
 // limits. A transport that names no timeout waits the runtime's default call
 // budget.
 func NewWithTransport(transport listen.FrameClient) *Client {
-	c := &Client{transport: transport.WithDefaults(listen.DefaultFrameTimeout, 1<<20)}
+	c := &Client{transport: transport.WithDefaults(0, 1<<20)}
 	if transport.Endpoint == "" && transport.Dialer == nil {
 		c.initErr = emptyEndpointError()
 	}

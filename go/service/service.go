@@ -12,7 +12,6 @@ import (
 	"github.com/openabstractions/abstraction-identity/listen"
 	"os/user"
 	"sync"
-	"time"
 )
 
 type Host struct {
@@ -111,7 +110,7 @@ func (h *Host) Serve(ctx context.Context) error {
 			defer h.workers.Done()
 			defer release()
 			defer connection.Close()
-			requestContext, cancel := context.WithTimeout(h.ctx, 35*time.Second)
+			requestContext, cancel := context.WithCancel(h.ctx)
 			defer cancel()
 			call, err := listen.ReceiveFramed(requestContext, connection, listen.Program, 1<<20)
 			if call != nil {

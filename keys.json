@@ -222,30 +222,38 @@
   {
     "key": "messages_start_per_hour",
     "kind": "choice",
-    "description": "Limit each agent to this many starts each hour.",
+    "description": "How often OpenAbstractions may open an agent's app to deliver a message. An app that closes right after opening is never opened again for the same message.",
     "group": "messages",
     "apply": "live",
     "lockable": true,
     "lowest_location": "machine",
     "default": {
       "kind": "choice",
-      "choice": "1"
+      "choice": "none"
     },
     "presets": [
       {
         "kind": "choice",
-        "choice": "1"
+        "choice": "none"
       },
       {
         "kind": "choice",
-        "choice": "2"
+        "choice": "10"
       },
       {
         "kind": "choice",
-        "choice": "4"
+        "choice": "30"
+      },
+      {
+        "kind": "choice",
+        "choice": "60"
       }
     ],
     "choices": [
+      "none",
+      "10",
+      "30",
+      "60",
       "1",
       "2",
       "4"
