@@ -33,6 +33,28 @@ func (h *Host) EnableEditPolicy(policy EditPolicy) error {
 	return nil
 }
 
+// KeyEditPolicy authorizes the rechecked receiving peer to change one key in a
+// typed user-rung replacement. It runs for every changed key after EditPolicy
+// and answers nil for a key it leaves to EditPolicy alone. Wrap
+// ErrEditPolicyUnavailable when the decision cannot be obtained; every other
+// error refuses the whole replacement.
+type KeyEditPolicy func(ctx context.Context, peer *identity.Peer, key string) error
+
+// EnableKeyEditPolicy narrows typed ReplaceUser per changed key. Configure it
+// before Serve.
+func (h *Host) EnableKeyEditPolicy(policy KeyEditPolicy) error {
+	h.observation.mu.Lock()
+	defer h.observation.mu.Unlock()
+	if h.observation.serving || h.ctx.Err() != nil {
+		return errors.New("config: configure key edit policy before Serve")
+	}
+	if policy == nil {
+		return errors.New("config: explicit key edit policy required")
+	}
+	h.keyEditPolicy = policy
+	return nil
+}
+
 // OmitMachineRung makes reads answer from the user rung and run overrides
 // alone, reading neither the administrator's machine file nor its directory. A
 // runtime isolated from the installation configures it with its own user store.

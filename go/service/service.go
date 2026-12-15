@@ -26,6 +26,7 @@ type Host struct {
 	// withoutMachine leaves the machine rung unread; see OmitMachineRung.
 	withoutMachine bool
 	editPolicy     EditPolicy
+	keyEditPolicy  KeyEditPolicy
 	typedOptions   TypedOptions
 	ctx            context.Context
 	cancel         context.CancelFunc

@@ -421,6 +421,9 @@ func (r *typedReceiver) ReplaceUser(expected string, changes []wire.Change) (wir
 }
 
 func (h *Host) replaceTypedUser(ctx context.Context, peer *identity.Peer, expected string, changes []wire.Change) (wire.UserReplaceResultV2, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := h.authorizePeer(peer); err != nil {
 		return wire.UserReplaceResultV2{Outcome: wire.ReplaceOutcomeForbidden, Refusal: boundaryRefusal()}, nil
 	}
@@ -432,9 +435,6 @@ func (h *Host) replaceTypedUser(ctx context.Context, peer *identity.Peer, expect
 		return wire.UserReplaceResultV2{Outcome: wire.ReplaceOutcomeNotPermitted, Refusal: boundaryRefusal()}, nil
 	}
 	if policy := h.editPolicy; policy != nil {
-		if ctx == nil {
-			ctx = context.Background()
-		}
 		if err := policy(ctx, peer); err != nil {
 			result.Outcome = wire.ReplaceOutcomeNotPermitted
 			if errors.Is(err, ErrEditPolicyUnavailable) || ctx.Err() != nil {
@@ -443,6 +443,19 @@ func (h *Host) replaceTypedUser(ctx context.Context, peer *identity.Peer, expect
 				result.Refusal = policyRefusal(err, "abstraction.config/user.replace")
 			}
 			return result, nil
+		}
+	}
+	if policy := h.keyEditPolicy; policy != nil {
+		for _, change := range changes {
+			if err := policy(ctx, peer, change.Key); err != nil {
+				result.Outcome = wire.ReplaceOutcomeNotPermitted
+				if errors.Is(err, ErrEditPolicyUnavailable) || ctx.Err() != nil {
+					result.Outcome = wire.ReplaceOutcomeUnavailable
+				} else {
+					result.Refusal = policyRefusal(err, "abstraction.config/user.replace")
+				}
+				return result, nil
+			}
 		}
 	}
 	sources := h.typedSources(ctx)

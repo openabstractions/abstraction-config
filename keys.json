@@ -363,6 +363,17 @@
     "allows_unlimited": false
   },
   {
+    "key": "storage.local_store_roots",
+    "kind": "text_map",
+    "description": "Local folders OpenAbstractions keeps as stores, by store name.",
+    "group": "storage",
+    "apply": "live",
+    "lockable": true,
+    "lowest_location": "user",
+    "presets": [],
+    "allows_unlimited": false
+  },
+  {
     "key": "disabled_download_delegates",
     "kind": "text_map",
     "description": "Download delegates that are switched off, with their reasons.",
