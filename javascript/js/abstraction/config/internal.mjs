@@ -6,11 +6,28 @@ const HEX = "0123456789abcdef";
 const ENC = new TextEncoder();
 const SHORT = { 0x22: '\\"', 0x5c: "\\\\", 0x08: "\\b", 0x0c: "\\f", 0x0a: "\\n", 0x0d: "\\r", 0x09: "\\t" };
 
+// Out writes into one growing byte buffer; b is a view of the bytes written.
 class Out {
-  constructor() { this.b = []; }
-  byte(c) { this.b.push(c); }
-  ascii(s) { for (let i = 0; i < s.length; i++) this.b.push(s.charCodeAt(i)); }
-  bytes() { return Uint8Array.from(this.b); }
+  constructor() { this.buf = new Uint8Array(256); this.n = 0; }
+  get b() { return this.buf.subarray(0, this.n); }
+  room(k) {
+    if (this.n + k <= this.buf.length) return;
+    let size = this.buf.length * 2;
+    while (size < this.n + k) size *= 2;
+    const grown = new Uint8Array(size);
+    grown.set(this.buf.subarray(0, this.n));
+    this.buf = grown;
+  }
+  byte(c) { this.room(1); this.buf[this.n++] = c; }
+  ascii(s) { this.room(s.length); for (let i = 0; i < s.length; i++) this.buf[this.n++] = s.charCodeAt(i); }
+  // utf8 writes s as UTF-8 and returns the offset where it starts.
+  utf8(s) {
+    this.room(s.length * 3);
+    const at = this.n;
+    this.n += ENC.encodeInto(s, this.buf.subarray(at)).written;
+    return at;
+  }
+  bytes() { return this.buf.slice(0, this.n); }
 }
 
 function escByte(out, c) {
@@ -79,7 +96,14 @@ function rawmap(out, m, depth) {
 
 function esc(out, s) {
   out.byte(0x22);
-  for (const c of ENC.encode(s)) escByte(out, c);
+  const at = out.utf8(s), end = out.n;
+  let i = at;
+  while (i < end) { const c = out.buf[i]; if (c < 0x20 || c === 0x22 || c === 0x5c) break; i++; }
+  if (i < end) {
+    const rest = out.buf.slice(i, end);
+    out.n = i;
+    for (const c of rest) escByte(out, c);
+  }
   out.byte(0x22);
 }
 
@@ -1722,6 +1746,8 @@ export function encode(v) {
 
 // A BOM inside a JSON string is data, not a stream signature.
 const DEC = new TextDecoder("utf-8", {ignoreBOM: true});
+// STRICT refuses every byte sequence that is not well-formed UTF-8.
+const STRICT = new TextDecoder("utf-8", {ignoreBOM: true, fatal: true});
 const DEPTH_LIMIT = 64;
 const I64_DIGITS = 19;
 const UNESCAPE = { 0x22: 0x22, 0x5c: 0x5c, 0x2f: 0x2f, 0x62: 0x08, 0x66: 0x0c, 0x6e: 0x0a, 0x72: 0x0d, 0x74: 0x09 };
@@ -1766,7 +1792,7 @@ function validUtf8(b) {
 }
 
 class Reader {
-  constructor(buf) { this.buf = buf; this.pos = 0; this.depth = 0; this.limit = DEPTH_LIMIT; }
+  constructor(buf) { this.buf = buf; this.pos = 0; this.depth = 0; this.limit = DEPTH_LIMIT; this.proven = 0; this.provenEnd = 0; }
 
   refuse(word) { return new Refusal(word, this.pos); }
 
@@ -1784,7 +1810,22 @@ class Reader {
   string() {
     if (this.at() !== 0x22) throw this.refuse("wrong_type");
     this.pos++;
-    const out = [];
+    // A run without escapes or control bytes decodes in place.
+    const start = this.pos;
+    let end = start;
+    while (end < this.buf.length) {
+      const c = this.buf[end];
+      if (c === 0x22 || c === 0x5c || c < 0x20) break;
+      end++;
+    }
+    if (end < this.buf.length && this.buf[end] === 0x22) {
+      let text;
+      try { text = STRICT.decode(this.buf.subarray(start, end)); } catch { this.pos = end + 1; throw this.refuse("bad_string"); }
+      this.pos = end + 1;
+      return text;
+    }
+    const out = Array.from(this.buf.subarray(start, end));
+    this.pos = end;
     for (;;) {
       if (this.pos >= this.buf.length) throw this.refuse("malformed");
       const c = this.buf[this.pos];
@@ -2059,6 +2100,7 @@ class CompactEncodedCounter {
 }
 
 function checkEncodedSize(r, limit) {
+  if (r.proven > 0 && limit >= r.proven && r.pos < r.provenEnd) return;
   let depth = r.depth, quoted = false, escaped = false, count = 0;
   for (let i = r.pos; i < r.buf.length; i++) {
     if (i-r.pos >= 1048576) throw r.refuse("encoded_size");
@@ -2071,7 +2113,7 @@ function checkEncodedSize(r, limit) {
       else if (c === 0x22) quoted = false;
     } else if (c === 0x22) quoted = true;
     else if (c === 0x7b || c === 0x5b) { if (++depth > 64) throw r.refuse("depth_exceeded"); }
-    else if (c === 0x7d || c === 0x5d) { if (--depth <= r.depth) return; }
+    else if (c === 0x7d || c === 0x5d) { if (--depth <= r.depth) { r.proven = limit; r.provenEnd = i; return; } }
   }
 }
 
@@ -4612,7 +4654,9 @@ function _serviceCheck(kind, value, depth = 0) {
   let valid = false;
   if (kind === "string") {
     valid = typeof value === "string";
-    if (valid) for (const ch of value) {
+    if (valid && typeof value.isWellFormed === "function") {
+      if (!value.isWellFormed()) throw new Refusal("bad_string", 0);
+    } else if (valid) for (const ch of value) {
       const cp = ch.codePointAt(0);
       if (cp >= 0xd800 && cp <= 0xdfff) throw new Refusal("bad_string", 0);
     }
@@ -4701,14 +4745,16 @@ function _serviceRequest(service, method, argumentsBytes, timeoutMs) {
   },0);
 }
 
-function _serviceExchange(transport, frame, service, method, argumentsBytes) {
+// The frame is encoded once. Its arguments were checked before encoding;
+// the receiver decodes them.
+function _serviceExchange(transport, service, method, argumentsBytes) {
+  const frame = _serviceRequest(service, method, argumentsBytes);
   const timedExchange = transport.exchangeFrameTimed;
   if (typeof timedExchange !== "function") return transport.exchangeFrame(frame);
   const timed = _serviceRequest(service, method, argumentsBytes, 0n);
-  const decoded = _serviceDecode(readOAServiceFrame, timed, 0);
   // The generated depth-zero writer ends its last member with 0, LF, and }.
   const at = timed.length - 3;
-  if (decoded.timeoutMs !== 0n || timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
+  if (timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
     throw new Refusal("malformed", Math.max(0,at));
   }
   return timedExchange.call(transport, frame, timed.subarray(0,at), timed.subarray(at+1));
@@ -4734,9 +4780,7 @@ export class ConfigReaderClient {
     _args.overrides = overrides;
     _serviceCheck("OAConfigReaderReadArguments", _args);
     const _payload = _serviceEncode(writeOAConfigReaderReadArguments, _args, 1);
-    _serviceDecode(readOAConfigReaderReadArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.config/reader@1", "Read", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.config/reader@1", "Read", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.config/reader@1", "Read", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.config/reader@1", "Read");
     const _result = _serviceDecode(readOAConfigReaderReadResult, _reply, 1);
     return _result.value;
@@ -4751,9 +4795,7 @@ export class ConfigEditorClient {
     const _args = newOAConfigEditorReadUserArguments();
     _serviceCheck("OAConfigEditorReadUserArguments", _args);
     const _payload = _serviceEncode(writeOAConfigEditorReadUserArguments, _args, 1);
-    _serviceDecode(readOAConfigEditorReadUserArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.config/editor@1", "ReadUser", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.config/editor@1", "ReadUser", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.config/editor@1", "ReadUser", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.config/editor@1", "ReadUser");
     const _result = _serviceDecode(readOAConfigEditorReadUserResult, _reply, 1);
     return _result.value;
@@ -4765,9 +4807,7 @@ export class ConfigEditorClient {
     _args.values = values;
     _serviceCheck("OAConfigEditorReplaceUserArguments", _args);
     const _payload = _serviceEncode(writeOAConfigEditorReplaceUserArguments, _args, 1);
-    _serviceDecode(readOAConfigEditorReplaceUserArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.config/editor@1", "ReplaceUser", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.config/editor@1", "ReplaceUser", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.config/editor@1", "ReplaceUser", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.config/editor@1", "ReplaceUser");
     const _result = _serviceDecode(readOAConfigEditorReplaceUserResult, _reply, 1);
     return _result.value;
@@ -4785,9 +4825,7 @@ export class ConfigObserverClient {
     _args.waitMs = waitMs;
     _serviceCheck("OAConfigObserverObserveArguments", _args);
     const _payload = _serviceEncode(writeOAConfigObserverObserveArguments, _args, 1);
-    _serviceDecode(readOAConfigObserverObserveArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.config/observer@1", "Observe", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.config/observer@1", "Observe", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.config/observer@1", "Observe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.config/observer@1", "Observe");
     const _result = _serviceDecode(readOAConfigObserverObserveResult, _reply, 1);
     if ((_result.value.outcome === "snapshot") !== (_result.value.snapshot !== undefined && _result.value.snapshot !== null)) throw new ServiceError("invalid_result", "");
@@ -4812,9 +4850,7 @@ export class ConfigReaderV2Client {
     _args.names = names;
     _serviceCheck("OAConfigReaderV2ReadArguments", _args);
     const _payload = _serviceEncode(writeOAConfigReaderV2ReadArguments, _args, 1);
-    _serviceDecode(readOAConfigReaderV2ReadArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.config/reader@2", "Read", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.config/reader@2", "Read", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.config/reader@2", "Read", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.config/reader@2", "Read");
     const _result = _serviceDecode(readOAConfigReaderV2ReadResult, _reply, 1);
     if ((_result.value.outcome === "corrupt") !== (_result.value.corruptSource !== undefined && _result.value.corruptSource !== null)) throw new ServiceError("invalid_result", "");
@@ -4825,9 +4861,7 @@ export class ConfigReaderV2Client {
     const _args = newOAConfigReaderV2DescribeArguments();
     _serviceCheck("OAConfigReaderV2DescribeArguments", _args);
     const _payload = _serviceEncode(writeOAConfigReaderV2DescribeArguments, _args, 1);
-    _serviceDecode(readOAConfigReaderV2DescribeArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.config/reader@2", "Describe", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.config/reader@2", "Describe", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.config/reader@2", "Describe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.config/reader@2", "Describe");
     const _result = _serviceDecode(readOAConfigReaderV2DescribeResult, _reply, 1);
     return _result.value;
@@ -4842,9 +4876,7 @@ export class ConfigEditorV2Client {
     const _args = newOAConfigEditorV2ReadUserArguments();
     _serviceCheck("OAConfigEditorV2ReadUserArguments", _args);
     const _payload = _serviceEncode(writeOAConfigEditorV2ReadUserArguments, _args, 1);
-    _serviceDecode(readOAConfigEditorV2ReadUserArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.config/editor@2", "ReadUser", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.config/editor@2", "ReadUser", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.config/editor@2", "ReadUser", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.config/editor@2", "ReadUser");
     const _result = _serviceDecode(readOAConfigEditorV2ReadUserResult, _reply, 1);
     if ((_result.value.outcome === "read") !== (_result.value.snapshot !== undefined && _result.value.snapshot !== null)) throw new ServiceError("invalid_result", "");
@@ -4857,9 +4889,7 @@ export class ConfigEditorV2Client {
     _args.changes = changes;
     _serviceCheck("OAConfigEditorV2ReplaceUserArguments", _args);
     const _payload = _serviceEncode(writeOAConfigEditorV2ReplaceUserArguments, _args, 1);
-    _serviceDecode(readOAConfigEditorV2ReplaceUserArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.config/editor@2", "ReplaceUser", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.config/editor@2", "ReplaceUser", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.config/editor@2", "ReplaceUser", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.config/editor@2", "ReplaceUser");
     const _result = _serviceDecode(readOAConfigEditorV2ReplaceUserResult, _reply, 1);
     return _result.value;
@@ -4876,9 +4906,7 @@ export class ConfigObserverV2Client {
     _args.waitMs = waitMs;
     _serviceCheck("OAConfigObserverV2ObserveArguments", _args);
     const _payload = _serviceEncode(writeOAConfigObserverV2ObserveArguments, _args, 1);
-    _serviceDecode(readOAConfigObserverV2ObserveArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.config/observer@2", "Observe", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.config/observer@2", "Observe", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.config/observer@2", "Observe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.config/observer@2", "Observe");
     const _result = _serviceDecode(readOAConfigObserverV2ObserveResult, _reply, 1);
     return _result.value;
@@ -4899,9 +4927,7 @@ export class ConfigObserverV2Client {
     _args.waitMs = waitMs;
     _serviceCheck("OAConfigObserverV2ObserveKeysArguments", _args);
     const _payload = _serviceEncode(writeOAConfigObserverV2ObserveKeysArguments, _args, 1);
-    _serviceDecode(readOAConfigObserverV2ObserveKeysArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.config/observer@2", "ObserveKeys", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.config/observer@2", "ObserveKeys", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.config/observer@2", "ObserveKeys", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.config/observer@2", "ObserveKeys");
     const _result = _serviceDecode(readOAConfigObserverV2ObserveKeysResult, _reply, 1);
     return _result.value;
@@ -5063,7 +5089,9 @@ function _namedCheck(kind, value, depth = 0, limit = DEPTH_LIMIT) {
   let valid = false;
   if (kind === "string") {
     valid = typeof value === "string";
-    if (valid) for (const ch of value) {
+    if (valid && typeof value.isWellFormed === "function") {
+      if (!value.isWellFormed()) throw new Refusal("bad_string", 0);
+    } else if (valid) for (const ch of value) {
       const cp = ch.codePointAt(0);
       if (cp >= 0xd800 && cp <= 0xdfff) throw new Refusal("bad_string", 0);
     }
@@ -5208,9 +5236,7 @@ export function encodeRunOverridesAt(v, depth) {
   checkRunOverrides(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeRunOverrides(out, v, depth);
-  const bytes = out.bytes();
-  decodeRunOverridesAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeRunOverrides(v) {
@@ -5245,9 +5271,7 @@ export function encodeOriginAt(v, depth) {
   checkOrigin(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeOrigin(out, v, depth);
-  const bytes = out.bytes();
-  decodeOriginAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeOrigin(v) {
@@ -5282,9 +5306,7 @@ export function encodeOriginsAt(v, depth) {
   checkOrigins(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeOrigins(out, v, depth);
-  const bytes = out.bytes();
-  decodeOriginsAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeOrigins(v) {
@@ -5319,9 +5341,7 @@ export function encodeSnapshotAt(v, depth) {
   checkSnapshot(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSnapshot(out, v, depth);
-  const bytes = out.bytes();
-  decodeSnapshotAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSnapshot(v) {
@@ -5356,9 +5376,7 @@ export function encodeUserSettingsAt(v, depth) {
   checkUserSettings(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeUserSettings(out, v, depth);
-  const bytes = out.bytes();
-  decodeUserSettingsAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeUserSettings(v) {
@@ -5393,9 +5411,7 @@ export function encodeUserSnapshotAt(v, depth) {
   checkUserSnapshot(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeUserSnapshot(out, v, depth);
-  const bytes = out.bytes();
-  decodeUserSnapshotAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeUserSnapshot(v) {
@@ -5430,9 +5446,7 @@ export function encodeUserReplaceResultAt(v, depth) {
   checkUserReplaceResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeUserReplaceResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeUserReplaceResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeUserReplaceResult(v) {
@@ -5467,9 +5481,7 @@ export function encodeConfigObservationAt(v, depth) {
   checkConfigObservation(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeConfigObservation(out, v, depth);
-  const bytes = out.bytes();
-  decodeConfigObservationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeConfigObservation(v) {
@@ -5504,9 +5516,7 @@ export function encodeValueAt(v, depth) {
   checkValue(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeValue(out, v, depth);
-  const bytes = out.bytes();
-  decodeValueAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeValue(v) {
@@ -5541,9 +5551,7 @@ export function encodeConfigSourceAt(v, depth) {
   checkConfigSource(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeConfigSource(out, v, depth);
-  const bytes = out.bytes();
-  decodeConfigSourceAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeConfigSource(v) {
@@ -5578,9 +5586,7 @@ export function encodeKeyOriginAt(v, depth) {
   checkKeyOrigin(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeKeyOrigin(out, v, depth);
-  const bytes = out.bytes();
-  decodeKeyOriginAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeKeyOrigin(v) {
@@ -5615,9 +5621,7 @@ export function encodeEntryAt(v, depth) {
   checkEntry(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeEntry(out, v, depth);
-  const bytes = out.bytes();
-  decodeEntryAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeEntry(v) {
@@ -5652,9 +5656,7 @@ export function encodeValueRangeAt(v, depth) {
   checkValueRange(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeValueRange(out, v, depth);
-  const bytes = out.bytes();
-  decodeValueRangeAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeValueRange(v) {
@@ -5689,9 +5691,7 @@ export function encodeKeyDescriptorAt(v, depth) {
   checkKeyDescriptor(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeKeyDescriptor(out, v, depth);
-  const bytes = out.bytes();
-  decodeKeyDescriptorAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeKeyDescriptor(v) {
@@ -5726,9 +5726,7 @@ export function encodeChangeAt(v, depth) {
   checkChange(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChange(out, v, depth);
-  const bytes = out.bytes();
-  decodeChangeAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChange(v) {
@@ -5763,9 +5761,7 @@ export function encodeKeyRefusalAt(v, depth) {
   checkKeyRefusal(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeKeyRefusal(out, v, depth);
-  const bytes = out.bytes();
-  decodeKeyRefusalAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeKeyRefusal(v) {
@@ -5800,9 +5796,7 @@ export function encodeKeyProblemAt(v, depth) {
   checkKeyProblem(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeKeyProblem(out, v, depth);
-  const bytes = out.bytes();
-  decodeKeyProblemAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeKeyProblem(v) {
@@ -5837,9 +5831,7 @@ export function encodeIgnoredFieldAt(v, depth) {
   checkIgnoredField(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeIgnoredField(out, v, depth);
-  const bytes = out.bytes();
-  decodeIgnoredFieldAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeIgnoredField(v) {
@@ -5874,9 +5866,7 @@ export function encodeReadResultAt(v, depth) {
   checkReadResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeReadResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeReadResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeReadResult(v) {
@@ -5911,9 +5901,7 @@ export function encodeUserSnapshotV2At(v, depth) {
   checkUserSnapshotV2(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeUserSnapshotV2(out, v, depth);
-  const bytes = out.bytes();
-  decodeUserSnapshotV2At(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeUserSnapshotV2(v) {
@@ -5948,9 +5936,7 @@ export function encodeUserReadResultV2At(v, depth) {
   checkUserReadResultV2(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeUserReadResultV2(out, v, depth);
-  const bytes = out.bytes();
-  decodeUserReadResultV2At(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeUserReadResultV2(v) {
@@ -5985,9 +5971,7 @@ export function encodeUserReplaceResultV2At(v, depth) {
   checkUserReplaceResultV2(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeUserReplaceResultV2(out, v, depth);
-  const bytes = out.bytes();
-  decodeUserReplaceResultV2At(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeUserReplaceResultV2(v) {
@@ -6022,9 +6006,7 @@ export function encodeConfigObservationV2At(v, depth) {
   checkConfigObservationV2(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeConfigObservationV2(out, v, depth);
-  const bytes = out.bytes();
-  decodeConfigObservationV2At(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeConfigObservationV2(v) {
@@ -6059,9 +6041,7 @@ export function encodeDescribeResultAt(v, depth) {
   checkDescribeResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeDescribeResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeDescribeResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeDescribeResult(v) {

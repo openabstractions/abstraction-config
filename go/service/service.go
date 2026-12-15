@@ -117,7 +117,10 @@ func (h *Host) Serve(ctx context.Context) error {
 				defer call.Close()
 			}
 			if err == nil {
-				receiver := &receiver{host: h, call: call, ctx: requestContext}
+				// Each check of this call ends at the caller's timeout_ms or hang-up.
+				timed, timedDone := wire.CallContext(requestContext, call.Frame)
+				defer timedDone()
+				receiver := &receiver{host: h, call: call, ctx: timed}
 				typed := &typedReceiver{receiver: receiver}
 				observer := &wire.ConfigObserverV2Dispatcher{Handler: typed}
 				// A parked ObserveKeys (IPC-A5) waits on the caller's kept
@@ -130,9 +133,9 @@ func (h *Host) Serve(ctx context.Context) error {
 				}
 				var reply []byte
 				if _, _, parked, perr := wire.ParkedServiceMethod(call.Frame); perr == nil && parked {
-					reply, err = observer.ExchangeFrameContext(requestContext, call.Frame)
+					reply, err = observer.ExchangeFrameContext(listen.DispatchContext(requestContext, call), call.Frame)
 				} else {
-					reply, err = wire.ServeEndpoint(call.Frame, "openabstractions", "",
+					reply, err = wire.ServeEndpointContext(listen.CallContext(call), call.Frame, "openabstractions", "",
 						&wire.ConfigReaderDispatcher{Handler: receiver},
 						&wire.ConfigEditorDispatcher{Handler: receiver},
 						&wire.ConfigObserverDispatcher{Handler: receiver},

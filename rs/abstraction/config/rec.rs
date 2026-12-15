@@ -2455,6 +2455,8 @@ struct Reader<'a> {
     pos: usize,
     depth: i32,
     limit: i32,
+    // The max_encoded a check proved for the value ending before the second.
+    proven: ::std::cell::Cell<(usize, usize)>,
 }
 
 impl<'a> Reader<'a> {
@@ -2860,6 +2862,8 @@ impl CompactEncodedCounter {
 }
 
 fn check_encoded_size(r: &Reader<'_>, limit: usize) -> ::std::result::Result<(), Refusal> {
+    let (proven, proven_end) = r.proven.get();
+    if proven > 0 && limit >= proven && r.pos < proven_end { return Ok(()); }
     let mut depth = r.depth; let mut quoted = false; let mut escaped = false; let mut count: usize = 0;
     for i in r.pos..r.buf.len() {
         if i-r.pos >= 1048576 { return r.refuse("encoded_size"); }
@@ -2871,7 +2875,7 @@ fn check_encoded_size(r: &Reader<'_>, limit: usize) -> ::std::result::Result<(),
             if escaped { escaped = false; } else if c == b'\\' { escaped = true; } else if c == b'"' { quoted = false; }
         } else if c == b'"' { quoted = true; }
         else if c == b'{' || c == b'[' { depth += 1; if depth > 64 { return r.refuse("depth_exceeded"); } }
-        else if c == b'}' || c == b']' { depth -= 1; if depth <= r.depth { return Ok(()); } }
+        else if c == b'}' || c == b']' { depth -= 1; if depth <= r.depth { r.proven.set((limit, i)); return Ok(()); } }
     }
     Ok(())
 }
@@ -6508,7 +6512,7 @@ fn decode_oa_config_observer_v2_observe_keys_result(r: &mut Reader) -> ::std::re
 }
 
 pub fn decode(data: &[u8]) -> ::std::result::Result<Snapshot, Refusal> {
-    let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+    let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     r.skip_ws();
     let v = decode_snapshot(&mut r)?;
     r.skip_ws();
@@ -6532,7 +6536,7 @@ impl JsonRecord for RunOverrides {
         out
     }
     fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
-        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
         r.skip_ws();
         let v = decode_run_overrides(&mut r)?;
         r.skip_ws();
@@ -6550,7 +6554,7 @@ impl JsonRecord for Origin {
         out
     }
     fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
-        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
         r.skip_ws();
         let v = decode_origin(&mut r)?;
         r.skip_ws();
@@ -6568,7 +6572,7 @@ impl JsonRecord for Origins {
         out
     }
     fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
-        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
         r.skip_ws();
         let v = decode_origins(&mut r)?;
         r.skip_ws();
@@ -6586,7 +6590,7 @@ impl JsonRecord for Snapshot {
         out
     }
     fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
-        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
         r.skip_ws();
         let v = decode_snapshot(&mut r)?;
         r.skip_ws();
@@ -6604,7 +6608,7 @@ impl JsonRecord for UserSettings {
         out
     }
     fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
-        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
         r.skip_ws();
         let v = decode_user_settings(&mut r)?;
         r.skip_ws();
@@ -6622,7 +6626,7 @@ impl JsonRecord for UserSnapshot {
         out
     }
     fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
-        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
         r.skip_ws();
         let v = decode_user_snapshot(&mut r)?;
         r.skip_ws();
@@ -6640,7 +6644,7 @@ impl JsonRecord for UserReplaceResult {
         out
     }
     fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
-        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
         r.skip_ws();
         let v = decode_user_replace_result(&mut r)?;
         r.skip_ws();
@@ -6658,7 +6662,7 @@ impl JsonRecord for ConfigObservation {
         out
     }
     fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
-        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
         r.skip_ws();
         let v = decode_config_observation(&mut r)?;
         r.skip_ws();
@@ -6676,7 +6680,7 @@ impl JsonRecord for Value {
         out
     }
     fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
-        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
         r.skip_ws();
         let v = decode_value(&mut r)?;
         r.skip_ws();
@@ -6694,7 +6698,7 @@ impl JsonRecord for ConfigSource {
         out
     }
     fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
-        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
         r.skip_ws();
         let v = decode_config_source(&mut r)?;
         r.skip_ws();
@@ -6712,7 +6716,7 @@ impl JsonRecord for KeyOrigin {
         out
     }
     fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
-        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
         r.skip_ws();
         let v = decode_key_origin(&mut r)?;
         r.skip_ws();
@@ -6730,7 +6734,7 @@ impl JsonRecord for Entry {
         out
     }
     fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
-        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
         r.skip_ws();
         let v = decode_entry(&mut r)?;
         r.skip_ws();
@@ -6748,7 +6752,7 @@ impl JsonRecord for ValueRange {
         out
     }
     fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
-        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
         r.skip_ws();
         let v = decode_value_range(&mut r)?;
         r.skip_ws();
@@ -6766,7 +6770,7 @@ impl JsonRecord for KeyDescriptor {
         out
     }
     fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
-        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
         r.skip_ws();
         let v = decode_key_descriptor(&mut r)?;
         r.skip_ws();
@@ -6784,7 +6788,7 @@ impl JsonRecord for Change {
         out
     }
     fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
-        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
         r.skip_ws();
         let v = decode_change(&mut r)?;
         r.skip_ws();
@@ -6802,7 +6806,7 @@ impl JsonRecord for KeyRefusal {
         out
     }
     fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
-        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
         r.skip_ws();
         let v = decode_key_refusal(&mut r)?;
         r.skip_ws();
@@ -6820,7 +6824,7 @@ impl JsonRecord for KeyProblem {
         out
     }
     fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
-        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
         r.skip_ws();
         let v = decode_key_problem(&mut r)?;
         r.skip_ws();
@@ -6838,7 +6842,7 @@ impl JsonRecord for IgnoredField {
         out
     }
     fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
-        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
         r.skip_ws();
         let v = decode_ignored_field(&mut r)?;
         r.skip_ws();
@@ -6856,7 +6860,7 @@ impl JsonRecord for ReadResult {
         out
     }
     fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
-        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
         r.skip_ws();
         let v = decode_read_result(&mut r)?;
         r.skip_ws();
@@ -6874,7 +6878,7 @@ impl JsonRecord for UserSnapshotV2 {
         out
     }
     fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
-        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
         r.skip_ws();
         let v = decode_user_snapshot_v2(&mut r)?;
         r.skip_ws();
@@ -6892,7 +6896,7 @@ impl JsonRecord for UserReadResultV2 {
         out
     }
     fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
-        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
         r.skip_ws();
         let v = decode_user_read_result_v2(&mut r)?;
         r.skip_ws();
@@ -6910,7 +6914,7 @@ impl JsonRecord for UserReplaceResultV2 {
         out
     }
     fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
-        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
         r.skip_ws();
         let v = decode_user_replace_result_v2(&mut r)?;
         r.skip_ws();
@@ -6928,7 +6932,7 @@ impl JsonRecord for ConfigObservationV2 {
         out
     }
     fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
-        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
         r.skip_ws();
         let v = decode_config_observation_v2(&mut r)?;
         r.skip_ws();
@@ -6946,7 +6950,7 @@ impl JsonRecord for DescribeResult {
         out
     }
     fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
-        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
         r.skip_ws();
         let v = decode_describe_result(&mut r)?;
         r.skip_ws();
@@ -6966,7 +6970,7 @@ fn service_check_user_settings(_v: &UserSettings) -> ::std::result::Result<(), R
 }
 
 fn service_check_value(v: &Value) -> ::std::result::Result<(), Refusal> {
-    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };
+    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     let n = v.text.len();
     if n > 4096 { return r.refuse("bad_value"); }
     if v.text.chars().any(char::is_control) { return r.refuse("bad_value"); }
@@ -7002,7 +7006,7 @@ fn service_check_value(v: &Value) -> ::std::result::Result<(), Refusal> {
 }
 
 fn service_check_change(v: &Change) -> ::std::result::Result<(), Refusal> {
-    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };
+    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     let n = v.key.len();
     if !(1..=64).contains(&n) { return r.refuse("bad_value"); }
     if !v.key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'.' || c == b'-') { return r.refuse("bad_value"); }
@@ -7032,7 +7036,7 @@ fn service_check_oa_config_observer_observe_arguments(v: &OAConfigObserverObserv
 }
 
 fn service_check_oa_config_reader_v2_read_arguments(v: &OAConfigReaderV2ReadArguments) -> ::std::result::Result<(), Refusal> {
-    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };
+    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     let n = v.names.len();
     if n > 64 { return r.refuse("bad_value"); }
     for oa_element in v.names.iter() {
@@ -7054,7 +7058,7 @@ fn service_check_oa_config_editor_v2_read_user_arguments(_v: &OAConfigEditorV2Re
 }
 
 fn service_check_oa_config_editor_v2_replace_user_arguments(v: &OAConfigEditorV2ReplaceUserArguments) -> ::std::result::Result<(), Refusal> {
-    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };
+    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     let n = v.expected_revision.len();
     if !(64..=64).contains(&n) { return r.refuse("bad_value"); }
     if !v.expected_revision.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'.' || c == b'-') { return r.refuse("bad_value"); }
@@ -7067,7 +7071,7 @@ fn service_check_oa_config_editor_v2_replace_user_arguments(v: &OAConfigEditorV2
 }
 
 fn service_check_oa_config_observer_v2_observe_arguments(v: &OAConfigObserverV2ObserveArguments) -> ::std::result::Result<(), Refusal> {
-    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };
+    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     let n = v.cursor.len();
     if n > 512 { return r.refuse("bad_value"); }
     if v.cursor.chars().any(char::is_control) { return r.refuse("bad_value"); }
@@ -7076,7 +7080,7 @@ fn service_check_oa_config_observer_v2_observe_arguments(v: &OAConfigObserverV2O
 }
 
 fn service_check_oa_config_observer_v2_observe_keys_arguments(v: &OAConfigObserverV2ObserveKeysArguments) -> ::std::result::Result<(), Refusal> {
-    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };
+    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     let n = v.names.len();
     if !(1..=64).contains(&n) { return r.refuse("bad_value"); }
     for oa_element in v.names.iter() {
@@ -7116,7 +7120,7 @@ pub enum CallError<E> {
 }
 
 fn service_decode<T>(data: &[u8], decode: fn(&mut Reader) -> ::std::result::Result<T, Refusal>) -> ::std::result::Result<T, Refusal> {
-    let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+    let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     r.skip_ws();
     let value = decode(&mut r)?;
     r.skip_ws();
@@ -7623,7 +7627,7 @@ impl<T: FrameTransport> ConfigObserverV2Client<T> {
 pub const CONFIG_CATALOGUE_JSON: &str = "[{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep cached objects up to this size.\",\"group\":\"storage\",\"key\":\"cache_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"},{\"bytes\":68719476736,\"kind\":\"bytes\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854775807,\"min\":0}},{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep cached objects for this long.\",\"group\":\"storage\",\"key\":\"cache_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":604800000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"},{\"duration_ms\":7776000000,\"kind\":\"duration\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854,\"min\":0}},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"duration_ms\":864000000,\"kind\":\"duration\"},\"description\":\"Keep temporary objects for this long.\",\"group\":\"storage\",\"key\":\"tmp_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":86400000,\"kind\":\"duration\"},{\"duration_ms\":864000000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"}],\"range\":{\"max\":9223372036854,\"min\":1}},{\"allows_unlimited\":true,\"apply\":\"live\",\"default\":{\"kind\":\"unlimited\"},\"description\":\"Limit the space each app's stored content uses.\",\"group\":\"storage\",\"key\":\"storage_app_budget\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":1073741824,\"kind\":\"bytes\"},{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854775807,\"min\":1}},{\"allows_unlimited\":true,\"apply\":\"live\",\"default_description\":\"10% of the drive, at most 4 GB\",\"description\":\"Keep logs up to this size.\",\"group\":\"storage\",\"key\":\"logs_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":1073741824,\"kind\":\"bytes\"},{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854775807,\"min\":0}},{\"allows_unlimited\":true,\"apply\":\"live\",\"description\":\"Keep logs for this long.\",\"group\":\"storage\",\"key\":\"logs_max_retention\",\"kind\":\"duration\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"duration_ms\":604800000,\"kind\":\"duration\"},{\"duration_ms\":2592000000,\"kind\":\"duration\"},{\"duration_ms\":7776000000,\"kind\":\"duration\"},{\"kind\":\"unlimited\"}],\"range\":{\"max\":9223372036854,\"min\":0}},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"boolean\":true,\"kind\":\"boolean\"},\"description\":\"Start a closed agent to answer a question.\",\"group\":\"messages\",\"key\":\"messages_start_questions\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"kind\":\"boolean\"},\"description\":\"Start a closed agent for a note.\",\"group\":\"messages\",\"key\":\"messages_start_notes\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"choices\":[\"none\",\"10\",\"30\",\"60\",\"1\",\"2\",\"4\"],\"default\":{\"choice\":\"none\",\"kind\":\"choice\"},\"description\":\"How often OpenAbstractions may open an agent's app to deliver a message. An app that closes right after opening is never opened again for the same message.\",\"group\":\"messages\",\"key\":\"messages_start_per_hour\",\"kind\":\"choice\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"choice\":\"none\",\"kind\":\"choice\"},{\"choice\":\"10\",\"kind\":\"choice\"},{\"choice\":\"30\",\"kind\":\"choice\"},{\"choice\":\"60\",\"kind\":\"choice\"}]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"kind\":\"boolean\"},\"description\":\"Open the agent's app when it cannot start for a message.\",\"group\":\"messages\",\"key\":\"messages_start_open_app\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"default\":{\"boolean\":true,\"kind\":\"boolean\"},\"description\":\"Keep saved prompt data for faster replies.\",\"group\":\"models\",\"key\":\"prompt_cache_persist\",\"kind\":\"boolean\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"Keep saved prompt data up to this size.\",\"group\":\"models\",\"key\":\"prompt_cache_max_use\",\"kind\":\"bytes\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[{\"bytes\":2147483648,\"kind\":\"bytes\"},{\"bytes\":4294967296,\"kind\":\"bytes\"},{\"bytes\":8589934592,\"kind\":\"bytes\"},{\"bytes\":17179869184,\"kind\":\"bytes\"}],\"range\":{\"max\":9223372036854775807,\"min\":1}},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"A new value clears saved prompt data.\",\"group\":\"models\",\"key\":\"prompt_cache_clear\",\"kind\":\"text\",\"lockable\":false,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"Context each conversation gets, for each local model.\",\"group\":\"models\",\"key\":\"model_context\",\"kind\":\"text_map\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"restart\",\"deprecated\":\"Ignored since 0.9.0. The download archive folder is the network folder downloads use.\",\"description\":\"Network job store address.\",\"group\":\"downloads\",\"key\":\"nas_store\",\"kind\":\"text\",\"lockable\":false,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"Folder of the download archive, which downloads check first and keep a copy in.\",\"group\":\"downloads\",\"key\":\"download.archive_folder\",\"kind\":\"text\",\"lockable\":true,\"lowest_location\":\"machine\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"Local folders OpenAbstractions keeps as stores, by store name.\",\"group\":\"storage\",\"key\":\"storage.local_store_roots\",\"kind\":\"text_map\",\"lockable\":true,\"lowest_location\":\"user\",\"presets\":[]},{\"allows_unlimited\":false,\"apply\":\"live\",\"description\":\"Download delegates that are switched off, with their reasons.\",\"group\":\"downloads\",\"key\":\"disabled_download_delegates\",\"kind\":\"text_map\",\"lockable\":false,\"lowest_location\":\"machine\",\"presets\":[]}]";
 
 pub fn validate_config_value(v: &Value) -> ::std::result::Result<(),Refusal> { if !((v.kind.as_str() == "unlimited" || v.kind.as_str() == "boolean" || v.kind.as_str() == "integer" || v.kind.as_str() == "bytes" || v.kind.as_str() == "duration" || v.kind.as_str() == "text" || v.kind.as_str() == "choice" || v.kind.as_str() == "text_list" || v.kind.as_str() == "text_map") && (v.kind.as_str() == "boolean" || !v.boolean) && (v.kind.as_str() == "integer" || v.integer == 0) && (v.kind.as_str() == "bytes" || v.bytes == 0) && (v.kind.as_str() == "duration" || v.duration_ms == 0) && (v.kind.as_str() == "text" || v.text.is_empty()) && (v.kind.as_str() == "choice" || v.choice.is_empty()) && (v.kind.as_str() == "text_list" || v.text_list.is_empty()) && (v.kind.as_str() == "text_map" || v.text_map.is_empty())) { return Err(Refusal{word:"bad_value",offset:0}); }
-let r=Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };
+let r=Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     let n = v.text.len();
     if n > 4096 { return r.refuse("bad_value"); }
     if v.text.chars().any(char::is_control) { return r.refuse("bad_value"); }
@@ -7658,7 +7662,7 @@ let r=Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };
 Value::from_json(&v.to_json()).map(|_|()) }
 
 pub fn config_key_descriptors() -> ::std::vec::Vec<KeyDescriptor> {
- let data=CONFIG_CATALOGUE_JSON.as_bytes();let mut r=Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };r.skip_ws();let rows=decode_list(&mut r,decode_key_descriptor).expect("validated config catalogue");r.skip_ws();assert_eq!(r.pos,r.buf.len(),"validated catalogue trailing bytes");rows
+ let data=CONFIG_CATALOGUE_JSON.as_bytes();let mut r=Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };r.skip_ws();let rows=decode_list(&mut r,decode_key_descriptor).expect("validated config catalogue");r.skip_ws();assert_eq!(r.pos,r.buf.len(),"validated catalogue trailing bytes");rows
 }
 pub fn overlay_config_process(entries:&[Entry],changes:&[Change])->::std::result::Result<::std::vec::Vec<Entry>,Refusal>{
  let descriptors: ::std::collections::BTreeMap<_,_>=config_key_descriptors().into_iter().map(|d|(d.key.clone(),d)).collect();
@@ -7717,7 +7721,7 @@ fn named_encode_run_overrides(v: &RunOverrides, depth: i32) -> ::std::result::Re
 }
 
 fn decode_run_overrides_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(RunOverrides, usize), Refusal> {
-    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT }, proven: Default::default() };
     if depth < 0 || limit < 1 {
         return r.refuse("depth_exceeded");
     }
@@ -7751,7 +7755,7 @@ pub fn encode_run_overrides_document(v: &RunOverrides) -> ::std::result::Result<
 
 pub fn decode_run_overrides_document(data: &[u8]) -> ::std::result::Result<RunOverrides, Refusal> {
     let (v, n) = decode_run_overrides_at(data, 0, DEPTH_LIMIT)?;
-    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     r.skip_ws();
     if r.pos != data.len() {
         return r.refuse("trailing_bytes");
@@ -7774,7 +7778,7 @@ fn named_encode_origin(v: &Origin, depth: i32) -> ::std::result::Result<::std::v
 }
 
 fn decode_origin_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(Origin, usize), Refusal> {
-    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT }, proven: Default::default() };
     if depth < 0 || limit < 1 {
         return r.refuse("depth_exceeded");
     }
@@ -7808,7 +7812,7 @@ pub fn encode_origin_document(v: &Origin) -> ::std::result::Result<::std::vec::V
 
 pub fn decode_origin_document(data: &[u8]) -> ::std::result::Result<Origin, Refusal> {
     let (v, n) = decode_origin_at(data, 0, DEPTH_LIMIT)?;
-    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     r.skip_ws();
     if r.pos != data.len() {
         return r.refuse("trailing_bytes");
@@ -7831,7 +7835,7 @@ fn named_encode_origins(v: &Origins, depth: i32) -> ::std::result::Result<::std:
 }
 
 fn decode_origins_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(Origins, usize), Refusal> {
-    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT }, proven: Default::default() };
     if depth < 0 || limit < 1 {
         return r.refuse("depth_exceeded");
     }
@@ -7865,7 +7869,7 @@ pub fn encode_origins_document(v: &Origins) -> ::std::result::Result<::std::vec:
 
 pub fn decode_origins_document(data: &[u8]) -> ::std::result::Result<Origins, Refusal> {
     let (v, n) = decode_origins_at(data, 0, DEPTH_LIMIT)?;
-    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     r.skip_ws();
     if r.pos != data.len() {
         return r.refuse("trailing_bytes");
@@ -7888,7 +7892,7 @@ fn named_encode_snapshot(v: &Snapshot, depth: i32) -> ::std::result::Result<::st
 }
 
 fn decode_snapshot_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(Snapshot, usize), Refusal> {
-    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT }, proven: Default::default() };
     if depth < 0 || limit < 1 {
         return r.refuse("depth_exceeded");
     }
@@ -7922,7 +7926,7 @@ pub fn encode_snapshot_document(v: &Snapshot) -> ::std::result::Result<::std::ve
 
 pub fn decode_snapshot_document(data: &[u8]) -> ::std::result::Result<Snapshot, Refusal> {
     let (v, n) = decode_snapshot_at(data, 0, DEPTH_LIMIT)?;
-    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     r.skip_ws();
     if r.pos != data.len() {
         return r.refuse("trailing_bytes");
@@ -7945,7 +7949,7 @@ fn named_encode_user_settings(v: &UserSettings, depth: i32) -> ::std::result::Re
 }
 
 fn decode_user_settings_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(UserSettings, usize), Refusal> {
-    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT }, proven: Default::default() };
     if depth < 0 || limit < 1 {
         return r.refuse("depth_exceeded");
     }
@@ -7979,7 +7983,7 @@ pub fn encode_user_settings_document(v: &UserSettings) -> ::std::result::Result<
 
 pub fn decode_user_settings_document(data: &[u8]) -> ::std::result::Result<UserSettings, Refusal> {
     let (v, n) = decode_user_settings_at(data, 0, DEPTH_LIMIT)?;
-    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     r.skip_ws();
     if r.pos != data.len() {
         return r.refuse("trailing_bytes");
@@ -8002,7 +8006,7 @@ fn named_encode_user_snapshot(v: &UserSnapshot, depth: i32) -> ::std::result::Re
 }
 
 fn decode_user_snapshot_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(UserSnapshot, usize), Refusal> {
-    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT }, proven: Default::default() };
     if depth < 0 || limit < 1 {
         return r.refuse("depth_exceeded");
     }
@@ -8036,7 +8040,7 @@ pub fn encode_user_snapshot_document(v: &UserSnapshot) -> ::std::result::Result<
 
 pub fn decode_user_snapshot_document(data: &[u8]) -> ::std::result::Result<UserSnapshot, Refusal> {
     let (v, n) = decode_user_snapshot_at(data, 0, DEPTH_LIMIT)?;
-    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     r.skip_ws();
     if r.pos != data.len() {
         return r.refuse("trailing_bytes");
@@ -8059,7 +8063,7 @@ fn named_encode_user_replace_result(v: &UserReplaceResult, depth: i32) -> ::std:
 }
 
 fn decode_user_replace_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(UserReplaceResult, usize), Refusal> {
-    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT }, proven: Default::default() };
     if depth < 0 || limit < 1 {
         return r.refuse("depth_exceeded");
     }
@@ -8093,7 +8097,7 @@ pub fn encode_user_replace_result_document(v: &UserReplaceResult) -> ::std::resu
 
 pub fn decode_user_replace_result_document(data: &[u8]) -> ::std::result::Result<UserReplaceResult, Refusal> {
     let (v, n) = decode_user_replace_result_at(data, 0, DEPTH_LIMIT)?;
-    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     r.skip_ws();
     if r.pos != data.len() {
         return r.refuse("trailing_bytes");
@@ -8116,7 +8120,7 @@ fn named_encode_config_observation(v: &ConfigObservation, depth: i32) -> ::std::
 }
 
 fn decode_config_observation_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(ConfigObservation, usize), Refusal> {
-    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT }, proven: Default::default() };
     if depth < 0 || limit < 1 {
         return r.refuse("depth_exceeded");
     }
@@ -8150,7 +8154,7 @@ pub fn encode_config_observation_document(v: &ConfigObservation) -> ::std::resul
 
 pub fn decode_config_observation_document(data: &[u8]) -> ::std::result::Result<ConfigObservation, Refusal> {
     let (v, n) = decode_config_observation_at(data, 0, DEPTH_LIMIT)?;
-    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     r.skip_ws();
     if r.pos != data.len() {
         return r.refuse("trailing_bytes");
@@ -8173,7 +8177,7 @@ fn named_encode_value(v: &Value, depth: i32) -> ::std::result::Result<::std::vec
 }
 
 fn decode_value_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(Value, usize), Refusal> {
-    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT }, proven: Default::default() };
     if depth < 0 || limit < 1 {
         return r.refuse("depth_exceeded");
     }
@@ -8207,7 +8211,7 @@ pub fn encode_value_document(v: &Value) -> ::std::result::Result<::std::vec::Vec
 
 pub fn decode_value_document(data: &[u8]) -> ::std::result::Result<Value, Refusal> {
     let (v, n) = decode_value_at(data, 0, DEPTH_LIMIT)?;
-    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     r.skip_ws();
     if r.pos != data.len() {
         return r.refuse("trailing_bytes");
@@ -8230,7 +8234,7 @@ fn named_encode_config_source(v: &ConfigSource, depth: i32) -> ::std::result::Re
 }
 
 fn decode_config_source_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(ConfigSource, usize), Refusal> {
-    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT }, proven: Default::default() };
     if depth < 0 || limit < 1 {
         return r.refuse("depth_exceeded");
     }
@@ -8264,7 +8268,7 @@ pub fn encode_config_source_document(v: &ConfigSource) -> ::std::result::Result<
 
 pub fn decode_config_source_document(data: &[u8]) -> ::std::result::Result<ConfigSource, Refusal> {
     let (v, n) = decode_config_source_at(data, 0, DEPTH_LIMIT)?;
-    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     r.skip_ws();
     if r.pos != data.len() {
         return r.refuse("trailing_bytes");
@@ -8287,7 +8291,7 @@ fn named_encode_key_origin(v: &KeyOrigin, depth: i32) -> ::std::result::Result<:
 }
 
 fn decode_key_origin_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(KeyOrigin, usize), Refusal> {
-    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT }, proven: Default::default() };
     if depth < 0 || limit < 1 {
         return r.refuse("depth_exceeded");
     }
@@ -8321,7 +8325,7 @@ pub fn encode_key_origin_document(v: &KeyOrigin) -> ::std::result::Result<::std:
 
 pub fn decode_key_origin_document(data: &[u8]) -> ::std::result::Result<KeyOrigin, Refusal> {
     let (v, n) = decode_key_origin_at(data, 0, DEPTH_LIMIT)?;
-    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     r.skip_ws();
     if r.pos != data.len() {
         return r.refuse("trailing_bytes");
@@ -8344,7 +8348,7 @@ fn named_encode_entry(v: &Entry, depth: i32) -> ::std::result::Result<::std::vec
 }
 
 fn decode_entry_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(Entry, usize), Refusal> {
-    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT }, proven: Default::default() };
     if depth < 0 || limit < 1 {
         return r.refuse("depth_exceeded");
     }
@@ -8378,7 +8382,7 @@ pub fn encode_entry_document(v: &Entry) -> ::std::result::Result<::std::vec::Vec
 
 pub fn decode_entry_document(data: &[u8]) -> ::std::result::Result<Entry, Refusal> {
     let (v, n) = decode_entry_at(data, 0, DEPTH_LIMIT)?;
-    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     r.skip_ws();
     if r.pos != data.len() {
         return r.refuse("trailing_bytes");
@@ -8401,7 +8405,7 @@ fn named_encode_value_range(v: &ValueRange, depth: i32) -> ::std::result::Result
 }
 
 fn decode_value_range_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(ValueRange, usize), Refusal> {
-    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT }, proven: Default::default() };
     if depth < 0 || limit < 1 {
         return r.refuse("depth_exceeded");
     }
@@ -8435,7 +8439,7 @@ pub fn encode_value_range_document(v: &ValueRange) -> ::std::result::Result<::st
 
 pub fn decode_value_range_document(data: &[u8]) -> ::std::result::Result<ValueRange, Refusal> {
     let (v, n) = decode_value_range_at(data, 0, DEPTH_LIMIT)?;
-    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     r.skip_ws();
     if r.pos != data.len() {
         return r.refuse("trailing_bytes");
@@ -8458,7 +8462,7 @@ fn named_encode_key_descriptor(v: &KeyDescriptor, depth: i32) -> ::std::result::
 }
 
 fn decode_key_descriptor_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(KeyDescriptor, usize), Refusal> {
-    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT }, proven: Default::default() };
     if depth < 0 || limit < 1 {
         return r.refuse("depth_exceeded");
     }
@@ -8492,7 +8496,7 @@ pub fn encode_key_descriptor_document(v: &KeyDescriptor) -> ::std::result::Resul
 
 pub fn decode_key_descriptor_document(data: &[u8]) -> ::std::result::Result<KeyDescriptor, Refusal> {
     let (v, n) = decode_key_descriptor_at(data, 0, DEPTH_LIMIT)?;
-    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     r.skip_ws();
     if r.pos != data.len() {
         return r.refuse("trailing_bytes");
@@ -8515,7 +8519,7 @@ fn named_encode_change(v: &Change, depth: i32) -> ::std::result::Result<::std::v
 }
 
 fn decode_change_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(Change, usize), Refusal> {
-    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT }, proven: Default::default() };
     if depth < 0 || limit < 1 {
         return r.refuse("depth_exceeded");
     }
@@ -8549,7 +8553,7 @@ pub fn encode_change_document(v: &Change) -> ::std::result::Result<::std::vec::V
 
 pub fn decode_change_document(data: &[u8]) -> ::std::result::Result<Change, Refusal> {
     let (v, n) = decode_change_at(data, 0, DEPTH_LIMIT)?;
-    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     r.skip_ws();
     if r.pos != data.len() {
         return r.refuse("trailing_bytes");
@@ -8572,7 +8576,7 @@ fn named_encode_key_refusal(v: &KeyRefusal, depth: i32) -> ::std::result::Result
 }
 
 fn decode_key_refusal_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(KeyRefusal, usize), Refusal> {
-    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT }, proven: Default::default() };
     if depth < 0 || limit < 1 {
         return r.refuse("depth_exceeded");
     }
@@ -8606,7 +8610,7 @@ pub fn encode_key_refusal_document(v: &KeyRefusal) -> ::std::result::Result<::st
 
 pub fn decode_key_refusal_document(data: &[u8]) -> ::std::result::Result<KeyRefusal, Refusal> {
     let (v, n) = decode_key_refusal_at(data, 0, DEPTH_LIMIT)?;
-    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     r.skip_ws();
     if r.pos != data.len() {
         return r.refuse("trailing_bytes");
@@ -8629,7 +8633,7 @@ fn named_encode_key_problem(v: &KeyProblem, depth: i32) -> ::std::result::Result
 }
 
 fn decode_key_problem_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(KeyProblem, usize), Refusal> {
-    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT }, proven: Default::default() };
     if depth < 0 || limit < 1 {
         return r.refuse("depth_exceeded");
     }
@@ -8663,7 +8667,7 @@ pub fn encode_key_problem_document(v: &KeyProblem) -> ::std::result::Result<::st
 
 pub fn decode_key_problem_document(data: &[u8]) -> ::std::result::Result<KeyProblem, Refusal> {
     let (v, n) = decode_key_problem_at(data, 0, DEPTH_LIMIT)?;
-    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     r.skip_ws();
     if r.pos != data.len() {
         return r.refuse("trailing_bytes");
@@ -8686,7 +8690,7 @@ fn named_encode_ignored_field(v: &IgnoredField, depth: i32) -> ::std::result::Re
 }
 
 fn decode_ignored_field_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(IgnoredField, usize), Refusal> {
-    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT }, proven: Default::default() };
     if depth < 0 || limit < 1 {
         return r.refuse("depth_exceeded");
     }
@@ -8720,7 +8724,7 @@ pub fn encode_ignored_field_document(v: &IgnoredField) -> ::std::result::Result<
 
 pub fn decode_ignored_field_document(data: &[u8]) -> ::std::result::Result<IgnoredField, Refusal> {
     let (v, n) = decode_ignored_field_at(data, 0, DEPTH_LIMIT)?;
-    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     r.skip_ws();
     if r.pos != data.len() {
         return r.refuse("trailing_bytes");
@@ -8743,7 +8747,7 @@ fn named_encode_read_result(v: &ReadResult, depth: i32) -> ::std::result::Result
 }
 
 fn decode_read_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(ReadResult, usize), Refusal> {
-    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT }, proven: Default::default() };
     if depth < 0 || limit < 1 {
         return r.refuse("depth_exceeded");
     }
@@ -8777,7 +8781,7 @@ pub fn encode_read_result_document(v: &ReadResult) -> ::std::result::Result<::st
 
 pub fn decode_read_result_document(data: &[u8]) -> ::std::result::Result<ReadResult, Refusal> {
     let (v, n) = decode_read_result_at(data, 0, DEPTH_LIMIT)?;
-    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     r.skip_ws();
     if r.pos != data.len() {
         return r.refuse("trailing_bytes");
@@ -8800,7 +8804,7 @@ fn named_encode_user_snapshot_v2(v: &UserSnapshotV2, depth: i32) -> ::std::resul
 }
 
 fn decode_user_snapshot_v2_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(UserSnapshotV2, usize), Refusal> {
-    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT }, proven: Default::default() };
     if depth < 0 || limit < 1 {
         return r.refuse("depth_exceeded");
     }
@@ -8834,7 +8838,7 @@ pub fn encode_user_snapshot_v2_document(v: &UserSnapshotV2) -> ::std::result::Re
 
 pub fn decode_user_snapshot_v2_document(data: &[u8]) -> ::std::result::Result<UserSnapshotV2, Refusal> {
     let (v, n) = decode_user_snapshot_v2_at(data, 0, DEPTH_LIMIT)?;
-    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     r.skip_ws();
     if r.pos != data.len() {
         return r.refuse("trailing_bytes");
@@ -8857,7 +8861,7 @@ fn named_encode_user_read_result_v2(v: &UserReadResultV2, depth: i32) -> ::std::
 }
 
 fn decode_user_read_result_v2_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(UserReadResultV2, usize), Refusal> {
-    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT }, proven: Default::default() };
     if depth < 0 || limit < 1 {
         return r.refuse("depth_exceeded");
     }
@@ -8891,7 +8895,7 @@ pub fn encode_user_read_result_v2_document(v: &UserReadResultV2) -> ::std::resul
 
 pub fn decode_user_read_result_v2_document(data: &[u8]) -> ::std::result::Result<UserReadResultV2, Refusal> {
     let (v, n) = decode_user_read_result_v2_at(data, 0, DEPTH_LIMIT)?;
-    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     r.skip_ws();
     if r.pos != data.len() {
         return r.refuse("trailing_bytes");
@@ -8914,7 +8918,7 @@ fn named_encode_user_replace_result_v2(v: &UserReplaceResultV2, depth: i32) -> :
 }
 
 fn decode_user_replace_result_v2_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(UserReplaceResultV2, usize), Refusal> {
-    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT }, proven: Default::default() };
     if depth < 0 || limit < 1 {
         return r.refuse("depth_exceeded");
     }
@@ -8948,7 +8952,7 @@ pub fn encode_user_replace_result_v2_document(v: &UserReplaceResultV2) -> ::std:
 
 pub fn decode_user_replace_result_v2_document(data: &[u8]) -> ::std::result::Result<UserReplaceResultV2, Refusal> {
     let (v, n) = decode_user_replace_result_v2_at(data, 0, DEPTH_LIMIT)?;
-    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     r.skip_ws();
     if r.pos != data.len() {
         return r.refuse("trailing_bytes");
@@ -8971,7 +8975,7 @@ fn named_encode_config_observation_v2(v: &ConfigObservationV2, depth: i32) -> ::
 }
 
 fn decode_config_observation_v2_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(ConfigObservationV2, usize), Refusal> {
-    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT }, proven: Default::default() };
     if depth < 0 || limit < 1 {
         return r.refuse("depth_exceeded");
     }
@@ -9005,7 +9009,7 @@ pub fn encode_config_observation_v2_document(v: &ConfigObservationV2) -> ::std::
 
 pub fn decode_config_observation_v2_document(data: &[u8]) -> ::std::result::Result<ConfigObservationV2, Refusal> {
     let (v, n) = decode_config_observation_v2_at(data, 0, DEPTH_LIMIT)?;
-    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     r.skip_ws();
     if r.pos != data.len() {
         return r.refuse("trailing_bytes");
@@ -9028,7 +9032,7 @@ fn named_encode_describe_result(v: &DescribeResult, depth: i32) -> ::std::result
 }
 
 fn decode_describe_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(DescribeResult, usize), Refusal> {
-    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT }, proven: Default::default() };
     if depth < 0 || limit < 1 {
         return r.refuse("depth_exceeded");
     }
@@ -9062,7 +9066,7 @@ pub fn encode_describe_result_document(v: &DescribeResult) -> ::std::result::Res
 
 pub fn decode_describe_result_document(data: &[u8]) -> ::std::result::Result<DescribeResult, Refusal> {
     let (v, n) = decode_describe_result_at(data, 0, DEPTH_LIMIT)?;
-    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     r.skip_ws();
     if r.pos != data.len() {
         return r.refuse("trailing_bytes");

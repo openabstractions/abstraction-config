@@ -154,17 +154,18 @@ func TestConfigObserverDisconnectCapacityDeadlineShutdown(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	done := make(chan error, 32)
+	done := make(chan error, 33)
 	for i := 0; i < 32; i++ {
 		go func() { _, e := c.ObserveContext(ctx, wire.RunOverrides{}, initial.Cursor, 30000); done <- e }()
 	}
 	waitConfigObservers(t, h, 32)
-	full, e := c.ObserveContext(context.Background(), wire.RunOverrides{}, initial.Cursor, 30000)
-	if e != nil || full.Outcome != wire.ConfigObservationOutcomeUnavailable {
-		t.Fatal(full, e)
-	}
+	// A wait its caller's request bytes already count takes no waiter slot:
+	// its bound is that charge, so a 33rd observation of the
+	// same caller is admitted and waits.
+	go func() { _, e := c.ObserveContext(ctx, wire.RunOverrides{}, initial.Cursor, 30000); done <- e }()
+	waitConfigObservers(t, h, 33)
 	cancel()
-	for i := 0; i < 32; i++ {
+	for i := 0; i < 33; i++ {
 		select {
 		case e := <-done:
 			if !errors.Is(e, context.Canceled) {
