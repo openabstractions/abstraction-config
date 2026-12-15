@@ -289,10 +289,6 @@
     "apply": "live",
     "lockable": true,
     "lowest_location": "machine",
-    "default": {
-      "kind": "bytes",
-      "bytes": 4294967296
-    },
     "range": {
       "min": 1,
       "max": 9223372036854775807
